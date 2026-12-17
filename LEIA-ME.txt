@@ -1,0 +1,26 @@
+SPEAK UP - app pessoal para aprender inglês
+
+O que tem aqui: index.html, app.js, style.css, sw.js, manifest.webmanifest e os ícones. Todos precisam ficar juntos na mesma pasta.
+
+Para usar no celular, o app precisa estar num endereço https (por causa do microfone). O jeito mais simples e gratuito:
+
+OPÇÃO A: GitHub Pages
+1. Crie uma conta gratuita em github.com e um repositório novo (público).
+2. Envie todos os arquivos desta pasta para o repositório (botão Add file, Upload files).
+3. Em Settings, Pages, escolha a branch main e a pasta root. Salve.
+4. Depois de 1 a 2 minutos o endereço aparece: https://SEU-USUARIO.github.io/NOME-DO-REPOSITORIO/
+
+OPÇÃO B: Netlify Drop
+1. Acesse app.netlify.com/drop e arraste a pasta inteira.
+2. Crie uma conta gratuita para o site não expirar.
+
+No celular (Chrome, Android):
+1. Abra o endereço.
+2. Menu de três pontos, Instalar app (ou Adicionar à tela inicial).
+3. Abra o app, vá em Ajustes, escolha o provedor e cole a chave gratuita:
+   Gemini: aistudio.google.com/apikey
+   Groq: console.groq.com/keys
+4. Toque em Testar conexão. Depois é só conversar.
+
+Sua chave NÃO fica no código nem no GitHub. Ela é digitada no app e guardada só no seu celular.
+Se o modelo parar de funcionar um dia, troque o nome do modelo em Ajustes.
