@@ -171,7 +171,7 @@ function contextMessages() {
 /* ---------------- Voz ---------------- */
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, listening = false, micBase = '';
+let rec = null, listening = false, micWanted = false, micRestarts = [], micBase = '';
 
 function getVoices() {
   try { return (window.speechSynthesis && speechSynthesis.getVoices() || []).filter((v) => /^en/i.test(v.lang)); } catch (e) { return []; }
@@ -194,13 +194,19 @@ function speak(text, rate) {
 }
 
 function setMicUI() {
-  $('#micBtn').classList.toggle('on', listening);
+  $('#micBtn').classList.toggle('on', micWanted);
 }
 
-function toggleMic() {
-  if (!SR) { toast('Sem reconhecimento de voz aqui. Use o Chrome no Android.'); return; }
-  if (listening && rec) { rec.stop(); return; }
-  try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+// O microfone fica "ligado" até você tocar nele de novo. O Chrome encerra o
+// reconhecimento sozinho depois de uns segundos de silêncio, então a gente
+// reinicia na hora e continua juntando o texto, assim dá tempo de pensar.
+function stopMic() {
+  micWanted = false;
+  setMicUI();
+  if (rec) { try { rec.stop(); } catch (e) { /* ignore */ } }
+}
+
+function startRec() {
   const input = $('#input');
   micBase = input.value.trim();
   rec = new SR();
@@ -216,16 +222,33 @@ function toggleMic() {
     autosize();
   };
   rec.onerror = (e) => {
-    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('Permita o microfone para este site (cadeado na barra do Chrome)');
-    else if (e.error === 'no-speech') toast('Não ouvi nada. Toque no microfone e fale de novo.');
-    else if (e.error === 'network') toast('O reconhecimento de voz precisa de internet');
-    else if (e.error !== 'aborted') toast('Erro no microfone: ' + e.error);
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { micWanted = false; toast('Permita o microfone para este site (cadeado na barra do Chrome)'); }
+    else if (e.error === 'network') { micWanted = false; toast('O reconhecimento de voz precisa de internet'); }
+    else if (e.error !== 'no-speech' && e.error !== 'aborted') { micWanted = false; toast('Erro no microfone: ' + e.error); }
+    // "no-speech" e "aborted": o onend reinicia se o microfone ainda estiver ligado
   };
   rec.onend = () => {
-    listening = false; setMicUI();
+    listening = false;
+    if (micWanted) {
+      const now = Date.now();
+      micRestarts = micRestarts.filter((t) => now - t < 4000);
+      micRestarts.push(now);
+      if (micRestarts.length > 6) { micWanted = false; toast('O microfone parou. Toque nele para tentar de novo.'); }
+      else { setTimeout(() => { if (micWanted) startRec(); }, 250); return; }
+    }
+    setMicUI();
     if (settings.autoSend && $('#input').value.trim()) sendFromInput();
   };
-  try { rec.start(); } catch (e) { toast('Não consegui iniciar o microfone'); }
+  try { rec.start(); } catch (e) { micWanted = false; setMicUI(); toast('Não consegui iniciar o microfone'); }
+}
+
+function toggleMic() {
+  if (!SR) { toast('Sem reconhecimento de voz aqui. Use o Chrome no Android.'); return; }
+  if (micWanted) { stopMic(); return; }
+  try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+  micWanted = true; micRestarts = [];
+  setMicUI();
+  startRec();
 }
 
 /* ---------------- Cartões e repetição espaçada ---------------- */
@@ -398,7 +421,7 @@ function sendFromInput() {
   const input = $('#input');
   const text = input.value.trim();
   if (!text || busy) return;
-  if (listening && rec) { try { rec.abort(); } catch (e) { /* ignore */ } }
+  if (micWanted || listening) { micWanted = false; setMicUI(); if (rec) { try { rec.abort(); } catch (e) { /* ignore */ } } }
   input.value = ''; autosize();
   history.push({ id: uid(), role: 'user', text });
   saveHistory();
