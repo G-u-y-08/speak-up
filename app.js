@@ -38,8 +38,8 @@ function toast(msg) {
 const DEFAULTS = {
   provider: 'gemini',
   keys: { gemini: '', groq: '', custom: '' },
-  models: { gemini: 'gemini-flash-latest', groq: 'llama-3.3-70b-versatile', custom: '' },
-  geminiBackup: 'gemini-flash-lite-latest',
+  models: { gemini: 'gemini-3.5-flash-lite', groq: 'llama-3.3-70b-versatile', custom: '' },
+  geminiBackup: 'gemini-3.1-flash-lite',
   customUrl: '',
   fallback: true,
   level: 'B1',
@@ -54,11 +54,20 @@ const DEFAULTS = {
 let settings = Object.assign({}, DEFAULTS, LS.get('su_settings', {}));
 settings.keys = Object.assign({}, DEFAULTS.keys, settings.keys || {});
 settings.models = Object.assign({}, DEFAULTS.models, settings.models || {});
+// Migração: versões antigas usavam o apelido "flash-latest", que hoje aponta para modelos
+// que pensam muito antes de responder (lentos). Troca pelos modelos rápidos, se você não mudou.
+if (!settings.v || settings.v < 2) {
+  if (settings.models.gemini === 'gemini-flash-latest') settings.models.gemini = DEFAULTS.models.gemini;
+  if (settings.geminiBackup === 'gemini-flash-lite-latest') settings.geminiBackup = DEFAULTS.geminiBackup;
+  settings.v = 2;
+  LS.set('su_settings', settings);
+}
+const GEMINI_LAST_RESORT = 'gemini-flash-lite-latest';
 let cards = LS.get('su_cards', []);
 let history = LS.get('su_history', []);
 let busy = false;
 let currentTab = 'chat';
-let lastUsed = '';
+let lastUsed = '', lastModel = '';
 
 const saveSettings = () => LS.set('su_settings', settings);
 const saveCards = () => { LS.set('su_cards', cards); updateBadge(); };
@@ -149,7 +158,7 @@ let cancelFlag = false;
 async function fetchT(url, opts, ms) {
   const c = new AbortController();
   activeAborts.add(c);
-  const id = setTimeout(() => { c.timedOut = true; c.abort(); }, ms || 30000);
+  const id = setTimeout(() => { c.timedOut = true; c.abort(); }, ms || 45000);
   try { return await fetch(url, Object.assign({}, opts, { signal: c.signal })); }
   catch (e) { if (e && e.name === 'AbortError') throw new Error(c.timedOut ? 'TIMEOUT' : 'CANCELLED'); throw e; }
   finally { clearTimeout(id); activeAborts.delete(c); }
@@ -188,7 +197,7 @@ function attemptList() {
     if (!hasKey(p)) return;
     if (idx > 0 && !settings.fallback) return;
     const models = [settings.models[p]];
-    if (p === 'gemini' && settings.geminiBackup) models.push(settings.geminiBackup);
+    if (p === 'gemini') { if (settings.geminiBackup) models.push(settings.geminiBackup); models.push(GEMINI_LAST_RESORT); }
     const seen = new Set();
     models.forEach((m) => { m = (m || '').trim(); if (m && !seen.has(m)) { seen.add(m); list.push({ p, model: m }); } });
   });
@@ -210,17 +219,17 @@ async function callAI(system, messages, check) {
       try {
         const out = await callOne(a.p, a.model, system, messages);
         if (check && !check(out)) throw new Error('BAD_JSON');
-        lastUsed = a.p;
+        lastUsed = a.p; lastModel = a.model;
         return out;
       } catch (e) {
         if (String(e && e.message) === 'CANCELLED') throw e;
         if (!firstErr) firstErr = e;
-        if (Date.now() - t0 > 60000) break;
+        if (Date.now() - t0 > 90000) break;
         if (t === 0 && retrySame(e)) { setStatus(PROVIDER_NAMES[a.p] + ' está ocupado, tentando de novo...'); await sleep(1500); continue; }
         break;
       }
     }
-    if (Date.now() - t0 > 60000) break;
+    if (Date.now() - t0 > 90000) break;
     const nx = list[i + 1];
     if (nx) setStatus(nx.p === a.p ? 'Tentando o modelo reserva...' : 'Trocando para ' + PROVIDER_NAMES[nx.p] + '...');
   }
@@ -1157,7 +1166,7 @@ async function testConnection(btn) {
   btn.disabled = true; const old = btn.textContent; btn.textContent = 'Testando...';
   try {
     const r = await callAI('Respond with ONLY this JSON: {"ok":true}', [{ role: 'user', content: 'ping' }]);
-    toast(r && r.ok ? 'Conexão funcionando! (' + PROVIDER_NAMES[lastUsed].replace('o outro provedor', 'outro provedor') + ')' : 'Conectou, mas a resposta veio diferente');
+    toast(r && r.ok ? 'Conexão funcionando! (' + PROVIDER_NAMES[lastUsed].replace('o outro provedor', 'outro provedor') + ', ' + lastModel + ')' : 'Conectou, mas a resposta veio diferente');
   } catch (e) { toast(friendlyError(e)); }
   btn.disabled = false; btn.textContent = old;
 }
