@@ -141,3 +141,8 @@ a{color:var(--accent)}
 .mic.busy{opacity:.6}
 .mic[disabled]{cursor:default}
 details.box summary{cursor:pointer}
+
+/* status da mensagem */
+.msgerr{align-self:flex-end;max-width:92%;color:#fcb4b4;font-size:14px;background:#2a1a20;border:1px solid #5a2f39;border-radius:14px;padding:10px 12px}
+.msgerr.old{color:var(--muted);background:none;border-style:dashed;padding:6px 10px}
+.thinking .btn{margin-left:6px}

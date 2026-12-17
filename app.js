@@ -143,18 +143,35 @@ function friendlyError(e) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const activeAborts = new Set();
+let cancelFlag = false;
+
 async function fetchT(url, opts, ms) {
   const c = new AbortController();
-  const id = setTimeout(() => c.abort(), ms || 40000);
+  activeAborts.add(c);
+  const id = setTimeout(() => { c.timedOut = true; c.abort(); }, ms || 30000);
   try { return await fetch(url, Object.assign({}, opts, { signal: c.signal })); }
-  catch (e) { if (e && e.name === 'AbortError') throw new Error('TIMEOUT'); throw e; }
-  finally { clearTimeout(id); }
+  catch (e) { if (e && e.name === 'AbortError') throw new Error(c.timedOut ? 'TIMEOUT' : 'CANCELLED'); throw e; }
+  finally { clearTimeout(id); activeAborts.delete(c); }
 }
 
-function setStatus(t) {
-  const el = $('#thinking span:last-child');
-  if (el) el.textContent = t;
+function cancelRequests() {
+  cancelFlag = true;
+  activeAborts.forEach((c) => { try { c.abort(); } catch (e) { /* ignore */ } });
 }
+
+// Texto de status ("pensando... 12s") que aparece enquanto a IA responde
+let statusBase = 'pensando...', statusT0 = 0, statusTimer = null;
+function renderStatus() {
+  const el = $('#thinking .stxt');
+  if (el) el.textContent = statusBase + ' (' + Math.round((Date.now() - statusT0) / 1000) + 's)';
+}
+function setStatus(t) { statusBase = t; renderStatus(); }
+function startStatusTimer() {
+  statusBase = 'pensando...'; statusT0 = Date.now();
+  clearInterval(statusTimer); statusTimer = setInterval(renderStatus, 1000);
+}
+function stopStatusTimer() { clearInterval(statusTimer); statusTimer = null; }
 
 function hasKey(p) {
   if (!(settings.keys[p] || '').trim()) return false;
@@ -180,23 +197,30 @@ function attemptList() {
 
 const retrySame = (e) => /^HTTP_(429|500|502|503|504)/.test(String(e && e.message)) || /^(TIMEOUT|BAD_JSON)$/.test(String(e && e.message)) || /Failed to fetch|NetworkError|Load failed/i.test(String(e && e.message));
 
-async function callAI(system, messages) {
+// "check" (opcional) valida a resposta; se vier vazia ou incompleta, conta como falha e tenta de novo.
+async function callAI(system, messages, check) {
   const list = attemptList();
   if (!list.length) throw new Error('NO_KEY');
+  const t0 = Date.now();
   let firstErr = null;
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
     for (let t = 0; t < 2; t++) {
+      if (cancelFlag) throw new Error('CANCELLED');
       try {
         const out = await callOne(a.p, a.model, system, messages);
+        if (check && !check(out)) throw new Error('BAD_JSON');
         lastUsed = a.p;
         return out;
       } catch (e) {
+        if (String(e && e.message) === 'CANCELLED') throw e;
         if (!firstErr) firstErr = e;
+        if (Date.now() - t0 > 60000) break;
         if (t === 0 && retrySame(e)) { setStatus(PROVIDER_NAMES[a.p] + ' está ocupado, tentando de novo...'); await sleep(1500); continue; }
         break;
       }
     }
+    if (Date.now() - t0 > 60000) break;
     const nx = list[i + 1];
     if (nx) setStatus(nx.p === a.p ? 'Tentando o modelo reserva...' : 'Trocando para ' + PROVIDER_NAMES[nx.p] + '...');
   }
@@ -500,7 +524,7 @@ function renderChat() {
       '</div>';
     return;
   }
-  box.innerHTML = history.filter((h) => !h.hidden).map(entryHTML).join('');
+  box.innerHTML = history.filter((h) => !h.hidden).map((h, i, arr) => entryHTML(h, i === arr.length - 1)).join('');
   scrollChat();
 }
 
@@ -511,8 +535,19 @@ function scrollChat() {
 
 function savedKey(en) { return cards.some((c) => norm(c.en) === norm(en)); }
 
-function entryHTML(h) {
-  if (h.role === 'user') return '<div class="bubble user">' + esc(h.text) + '</div>';
+function entryHTML(h, isLast) {
+  if (h.role === 'user') {
+    let u = '<div class="bubble user">' + esc(h.text) + '</div>';
+    if (h.status === 'error') {
+      u += isLast
+        ? '<div class="msgerr"><div>' + esc(h.err || 'Não consegui corrigir essa mensagem.') + '</div><div class="actions">' +
+          '<button class="btn small" data-act="retry-last">Tentar de novo</button>' +
+          '<button class="btn small" data-act="edit-last">Editar e reenviar</button>' +
+          (/chave/i.test(h.err || '') ? '<button class="btn small" data-act="to-settings">Ajustes</button>' : '') + '</div></div>'
+        : '<div class="msgerr old">Essa mensagem ficou sem resposta.</div>';
+    }
+    return u;
+  }
   const d = h.data;
   let html = '<div class="tutor" data-id="' + h.id + '">';
 
@@ -576,16 +611,19 @@ function entryHTML(h) {
       '<button class="btn small" data-act="speak-slow" data-text="' + esc(d.reply) + '">Devagar</button>' +
       '<button class="btn small" data-act="toggle-pt">Traduzir</button></div></div>';
   }
+  if (isLast) html += '<div class="actions"><button class="btn small" data-act="regen">Gerar de novo</button></div>';
   return html + '</div>';
 }
 
 function appendThinking() {
   const box = $('#chat');
   const w = $('.welcome', box); if (w) box.innerHTML = '';
+  const old = $('#thinking'); if (old) old.remove();
   const el = document.createElement('div');
   el.className = 'thinking'; el.id = 'thinking';
-  el.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span><span>pensando...</span>';
+  el.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="stxt">pensando...</span><button class="btn small" data-act="cancel">Cancelar</button>';
   box.appendChild(el);
+  startStatusTimer(); renderStatus();
   scrollChat();
 }
 
@@ -602,13 +640,19 @@ function showError(e, retry) {
 
 async function runTutorTurn() {
   if (busy) return;
-  busy = true; $('#sendBtn').disabled = true;
+  busy = true; cancelFlag = false; $('#sendBtn').disabled = true;
+  const lu = history.slice().reverse().find((x) => x.role === 'user');
+  if (lu) { lu.status = 'pending'; delete lu.err; }
+  let wl = null;
+  try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { wl = l; if (!busy) l.release(); }).catch(() => {}); } catch (e) { /* ignore */ }
+  renderChat();
   appendThinking();
   try {
-    const raw = await callAI(tutorSystem(), contextMessages());
+    const raw = await callAI(tutorSystem(), contextMessages(), (o) => !!normalizeTutor(o || {}).reply);
     const data = normalizeTutor(raw);
     const lastUser = history.slice().reverse().find((x) => x.role === 'user' && !x.hidden);
     const entry = { id: uid(), role: 'tutor', data, userText: lastUser ? lastUser.text : '' };
+    if (lu) lu.status = 'ok';
     history.push(entry); saveHistory();
     if (settings.autoSave) {
       const list = data.gaps.map((g) => ({ en: g.en, pt: g.pt, note: g.example ? 'Ex.: ' + g.example + (g.example_pt ? ' (' + g.example_pt + ')' : '') : '', kind: 'palavra nova' }))
@@ -620,22 +664,33 @@ async function runTutorTurn() {
     renderChat();
     if (settings.autoSpeak && data.reply) speak(data.reply);
   } catch (e) {
-    showError(e, true);
+    const cancelled = String(e && e.message) === 'CANCELLED';
+    if (lu && !lu.hidden) {
+      lu.status = 'error';
+      lu.err = cancelled ? 'Você cancelou a resposta.' : friendlyError(e);
+      saveHistory(); renderChat();
+    } else if (cancelled) {
+      history = history.filter((x) => x !== lu); saveHistory(); renderChat();
+    } else {
+      showError(e, true);
+    }
   } finally {
+    stopStatusTimer();
     busy = false; $('#sendBtn').disabled = false;
+    if (wl) { try { wl.release(); } catch (e) { /* ignore */ } }
   }
 }
 
 function sendFromInput() {
   const input = $('#input');
   const text = input.value.trim();
-  if (!text || busy) return;
+  if (!text) return;
+  if (busy) { toast('Aguarde: ainda estou corrigindo a mensagem anterior'); return; }
   if (micWanted || listening) { micWanted = false; setMicUI(); if (rec) { try { rec.abort(); } catch (e) { /* ignore */ } } }
   if (recording && recorder) { recorder.discard = true; try { recorder.stop(); } catch (e) { /* ignore */ } }
   input.value = ''; autosize();
-  history.push({ id: uid(), role: 'user', text });
+  history.push({ id: uid(), role: 'user', text, status: 'pending' });
   saveHistory();
-  renderChat();
   runTutorTurn();
 }
 
@@ -679,6 +734,20 @@ function onChatClick(e) {
     const g = entry.data.gaps[+b.dataset.j];
     addCards([{ en: g.en, pt: g.pt, note: g.example ? 'Ex.: ' + g.example + (g.example_pt ? ' (' + g.example_pt + ')' : '') : '', kind: 'palavra nova' }]);
     toast('Cartão salvo'); b.disabled = true; b.textContent = 'Salvo';
+  } else if (act === 'cancel') {
+    cancelRequests();
+  } else if (act === 'retry-last') {
+    if (!busy) runTutorTurn();
+  } else if (act === 'edit-last') {
+    const lu = history.slice().reverse().find((x) => x.role === 'user' && !x.hidden);
+    if (lu && !busy) {
+      $('#input').value = lu.text; autosize();
+      history = history.filter((x) => x !== lu); saveHistory(); renderChat();
+      $('#input').focus();
+    }
+  } else if (act === 'regen') {
+    const last = history[history.length - 1];
+    if (!busy && last && last.role === 'tutor') { history.pop(); saveHistory(); runTutorTurn(); }
   } else if (act === 'retry') {
     b.closest('.card').remove(); runTutorTurn();
   } else if (act === 'to-settings') switchTab('settings');
@@ -1162,6 +1231,14 @@ function init() {
 
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; });
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('./sw.js').catch(() => {});
+
+  const lastH = history[history.length - 1];
+  if (lastH && lastH.hidden) { history.pop(); saveHistory(); }
+  else if (lastH && lastH.role === 'user') {
+    lastH.status = 'error';
+    lastH.err = 'A resposta não chegou. O celular pode ter pausado o app enquanto a IA respondia.';
+    saveHistory();
+  }
 
   updateBadge();
   renderChat();
