@@ -48,7 +48,8 @@ const DEFAULTS = {
   autoSpeak: true,
   autoSave: true,
   autoSend: false,
-  stt: 'auto'
+  stt: 'auto',
+  sttWords: 'Fortaleza, Ceará'
 };
 
 let settings = Object.assign({}, DEFAULTS, LS.get('su_settings', {}));
@@ -314,6 +315,7 @@ function contextMessages() {
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false, micWanted = false, micRestarts = [], micBase = '';
 let recorder = null, recording = false, transcribing = false;
+let speechLang = 'en-US';
 
 function getVoices() {
   try { return (window.speechSynthesis && speechSynthesis.getVoices() || []).filter((v) => /^en/i.test(v.lang)); } catch (e) { return []; }
@@ -335,7 +337,24 @@ function speak(text, rate) {
   } catch (e) { /* ignore */ }
 }
 
+function updateLangBtn() {
+  const lb = $('#langBtn');
+  if (!lb) return;
+  const m = sttMode();
+  lb.hidden = !(m === 'browser' || m === 'need-key');
+  lb.textContent = speechLang === 'pt-BR' ? 'PT' : 'EN';
+  lb.classList.toggle('pt', speechLang === 'pt-BR');
+}
+
+function toggleLang() {
+  speechLang = speechLang === 'en-US' ? 'pt-BR' : 'en-US';
+  updateLangBtn();
+  toast(speechLang === 'pt-BR' ? 'Microfone ouvindo em português' : 'Microfone ouvindo em inglês');
+  if (micWanted && rec) { try { rec.stop(); } catch (e) { /* ignore */ } }   // o onend reinicia já no novo idioma
+}
+
 function setMicUI() {
+  updateLangBtn();
   const b = $('#micBtn');
   b.classList.toggle('on', micWanted || recording);
   b.classList.toggle('busy', transcribing);
@@ -359,7 +378,7 @@ function startRec() {
   const input = $('#input');
   micBase = input.value.trim();
   rec = new SR();
-  rec.lang = 'en-US';
+  rec.lang = speechLang;
   rec.interimResults = true;
   rec.continuous = false;
   rec.maxAlternatives = 1;
@@ -453,12 +472,13 @@ async function transcribeAudio(blob, forceEn) {
     fd.append('response_format', 'json');
     fd.append('temperature', '0');
     if (forceEn) fd.append('language', 'en');
-    fd.append('prompt', 'English practice conversation. The speaker is Brazilian and may say a Portuguese word, like janela.');
+    const words = (settings.sttWords || '').trim();
+    fd.append('prompt', 'Conversation in English with some Portuguese words. I am practicing English, mas às vezes falo uma palavra em português, como janela.' + (words ? ' Names and words: ' + words + '.' : ''));
     const r = await fetchT('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: 'Bearer ' + (settings.keys.groq || '').trim() }, body: fd }, 60000);
     if (!r.ok) throw new Error('HTTP_' + r.status + ': ' + (await errText(r)));
     const d = await r.json();
     let text = String(d.text || '').trim();
-    if (/English practice conversation/i.test(text)) text = '';   // o Whisper às vezes devolve o prompt quando só ouve silêncio
+    if (/English practice conversation|Conversation in English with some Portuguese/i.test(text)) text = '';   // o Whisper às vezes devolve o prompt quando só ouve silêncio
     if (!text) { toast('Não entendi o áudio. Tente de novo.'); }
     else {
       const input = $('#input');
@@ -1125,7 +1145,8 @@ function renderSettings() {
     '<h2>Voz</h2>' +
     '<label class="lbl">Reconhecimento da sua fala</label><select class="field" id="stt">' +
     opt('auto', 'Automático (Whisper se tiver chave do Groq)', settings.stt) + opt('whisper', 'Whisper, detecta o idioma (aceita palavras em português)', settings.stt) + opt('whisper-en', 'Whisper, só inglês', settings.stt) + opt('browser', 'Microfone do navegador', settings.stt) + '</select>' +
-    '<p class="muted small">Com o Whisper, você toca no microfone, fala o quanto quiser (pode pausar para pensar) e toca de novo para transcrever.</p>' +
+    '<p class="muted small">Com o Whisper, você toca no microfone, fala o quanto quiser (pode pausar para pensar) e toca de novo para transcrever. Ele entende inglês e português na mesma frase. O microfone do navegador entende um idioma por vez: use o botão EN/PT ao lado do microfone para trocar.</p>' +
+    fld('sttWords', 'Nomes e palavras que o microfone costuma errar (separe por vírgula)', settings.sttWords, 'Fortaleza, Ceará') +
     '<label class="lbl">Voz que lê o inglês</label><select class="field" id="voice"><option value="">Automática</option>' + voices.map((v) => '<option value="' + esc(v.voiceURI) + '"' + (settings.voiceURI === v.voiceURI ? ' selected' : '') + '>' + esc(v.name + ' (' + v.lang + ')') + '</option>').join('') + '</select>' +
     '<label class="lbl">Velocidade: <span id="rateVal">' + Number(settings.rate).toFixed(2) + '</span></label><input type="range" id="rate" min="0.5" max="1.2" step="0.05" value="' + settings.rate + '" style="width:100%">' +
     '<div class="row" style="margin-top:8px"><button class="btn small" id="voiceTest">Testar voz</button></div>' +
@@ -1141,10 +1162,11 @@ function onSettingsEvent(e) {
   if (e.type === 'change' || e.type === 'input') {
     const id = t.id || '';
     if (id === 'provider') { settings.provider = t.value; saveSettings(); return; }
-    if (id.startsWith('key_')) { settings.keys[id.slice(4)] = t.value.trim(); saveSettings(); return; }
+    if (id.startsWith('key_')) { settings.keys[id.slice(4)] = t.value.trim(); saveSettings(); updateLangBtn(); return; }
     if (id.startsWith('model_')) { settings.models[id.slice(6)] = t.value.trim(); saveSettings(); return; }
+    if (id === 'sttWords') { settings.sttWords = t.value; saveSettings(); return; }
     if (id === 'geminiBackup' || id === 'customUrl') { settings[id] = t.value.trim(); saveSettings(); return; }
-    if (id === 'level' || id === 'stt') { settings[id] = t.value; saveSettings(); return; }
+    if (id === 'level' || id === 'stt') { settings[id] = t.value; saveSettings(); updateLangBtn(); return; }
     if (id === 'voice') { settings.voiceURI = t.value; saveSettings(); return; }
     if (id === 'rate') { settings.rate = +t.value; $('#rateVal').textContent = (+t.value).toFixed(2); saveSettings(); return; }
     if (['autoSave', 'autoSpeak', 'autoSend', 'fallback'].includes(id)) { settings[id] = t.checked; saveSettings(); return; }
@@ -1227,6 +1249,7 @@ function init() {
   ['click', 'change', 'input'].forEach((ev) => $('#settingsBody').addEventListener(ev, onSettingsEvent));
 
   $('#micBtn').addEventListener('click', toggleMic);
+  $('#langBtn').addEventListener('click', toggleLang);
   $('#sendBtn').addEventListener('click', sendFromInput);
   $('#input').addEventListener('input', autosize);
   $('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); sendFromInput(); } });
@@ -1250,6 +1273,7 @@ function init() {
   }
 
   updateBadge();
+  updateLangBtn();
   renderChat();
 }
 
