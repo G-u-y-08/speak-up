@@ -37,14 +37,18 @@ function toast(msg) {
 
 const DEFAULTS = {
   provider: 'gemini',
-  keys: { gemini: '', groq: '' },
-  models: { gemini: 'gemini-flash-latest', groq: 'llama-3.3-70b-versatile' },
+  keys: { gemini: '', groq: '', custom: '' },
+  models: { gemini: 'gemini-flash-latest', groq: 'llama-3.3-70b-versatile', custom: '' },
+  geminiBackup: 'gemini-flash-lite-latest',
+  customUrl: '',
+  fallback: true,
   level: 'B1',
   voiceURI: '',
   rate: 0.9,
   autoSpeak: true,
   autoSave: true,
-  autoSend: false
+  autoSend: false,
+  stt: 'auto'
 };
 
 let settings = Object.assign({}, DEFAULTS, LS.get('su_settings', {}));
@@ -54,10 +58,40 @@ let cards = LS.get('su_cards', []);
 let history = LS.get('su_history', []);
 let busy = false;
 let currentTab = 'chat';
+let lastUsed = '';
 
 const saveSettings = () => LS.set('su_settings', settings);
 const saveCards = () => { LS.set('su_cards', cards); updateBadge(); };
 const saveHistory = () => LS.set('su_history', history.slice(-60));
+
+/* ---------------- Diferenças entre textos (vermelho e verde) ---------------- */
+
+const wordKey = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}']+/gu, '');
+
+// Compara palavra por palavra. Devolve o texto de "a" com o que sumiu em vermelho
+// e o texto de "b" com o que entrou em verde. Pontuação e maiúsculas não contam.
+function diffHTML(a, b) {
+  const A = String(a || '').split(/\s+/).filter(Boolean);
+  const B = String(b || '').split(/\s+/).filter(Boolean);
+  const ka = A.map(wordKey), kb = B.map(wordKey);
+  const n = A.length, m = B.length;
+  const markA = new Array(n).fill(false), markB = new Array(m).fill(false);
+  if (n * m <= 60000) {
+    const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = ka[i] && ka[i] === kb[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    let i = 0, j = 0;
+    while (i < n && j < m) {
+      if (ka[i] && ka[i] === kb[j]) { i++; j++; }
+      else if (dp[i + 1][j] >= dp[i][j + 1]) { markA[i] = true; i++; }
+      else { markB[j] = true; j++; }
+    }
+    while (i < n) { markA[i++] = true; }
+    while (j < m) { markB[j++] = true; }
+  }
+  const draw = (T, M, cls) => T.map((t, i) => (M[i] && wordKey(t) ? '<span class="' + cls + '">' + esc(t) + '</span>' : esc(t))).join(' ');
+  const changed = markA.some((x, i) => x && ka[i]) || markB.some((x, i) => x && kb[i]);
+  return { a: draw(A, markA, 'dr'), b: draw(B, markB, 'dg'), changed };
+}
 
 /* ---------------- IA ---------------- */
 
@@ -74,39 +108,111 @@ function tutorSystem() {
     'Learner level: ' + (LEVEL_HINT[settings.level] || LEVEL_HINT.B1),
     'The learner talks about their day and life. Keep the conversation going naturally.',
     'The learner message may come from speech recognition, so ignore capitalization and punctuation problems. Only correct real language mistakes: wrong tense, wrong preposition, wrong word, unnatural phrasing, missing articles.',
+    'The learner may drop a Portuguese word or phrase into the message when they do not know the English word (for example: "I opened the janela", or "I do not know how to say this word in English, janela"). Treat that as a vocabulary gap: use the context to find the English word that fits, list it in "gaps", and use it in the corrected and natural texts. If the Portuguese word was used as a stand-in inside a sentence, replace it in place with the English word. If the learner asked how to say it, keep their sentence in "corrected_full" and teach the word in your reply.',
     'Respond with ONLY a JSON object, no markdown, with exactly these keys:',
     '{',
-    ' "corrections": [ { "original": "the learner\'s wrong part or sentence", "corrected": "the corrected sentence", "corrected_pt": "tradução da frase corrigida para português do Brasil", "why": "explicação curta em português do Brasil (1 frase) do que estava errado" } ],',
-    ' "natural": "the most natural way a native speaker would say the learner\'s whole message (empty string if the message was only a greeting)",',
-    ' "natural_pt": "tradução em português do Brasil da versão natural",',
+    ' "corrected_full": "the learner\'s COMPLETE message with only the mistakes fixed, keeping their own words, order and meaning. Never summarize, shorten or skip anything (empty string only if the message was just a greeting)",',
+    ' "natural": "the COMPLETE message rewritten the way a native speaker would naturally say it. Keep every idea and every sentence, in the same order. Never summarize or shorten it: if the learner said 5 sentences, write 5 sentences (empty string only if the message was just a greeting)",',
+    ' "natural_pt": "tradução completa em português do Brasil da versão natural",',
+    ' "corrections": [ { "original": "the learner\'s wrong sentence, as they said it", "corrected": "that same sentence fixed", "corrected_pt": "tradução da frase corrigida para português do Brasil", "why": "explicação curta em português do Brasil (1 frase) do que estava errado" } ],',
+    ' "gaps": [ { "pt": "the Portuguese word or phrase the learner used", "en": "the English word or phrase that fits the context", "example": "one short English example sentence", "example_pt": "tradução do exemplo" } ],',
     ' "reply": "your reply in English, 1 to 3 short sentences, reacting to what they said and ending with ONE follow-up question",',
     ' "reply_pt": "tradução em português do Brasil da sua resposta",',
     ' "vocab": [ { "en": "useful word or chunk from the natural version", "pt": "tradução em português", "example": "short example sentence in English" } ]',
     '}',
-    'Rules: corrections is an empty array if there are no real mistakes. Give at most 3 corrections and at most 4 vocab items. Prefer useful phrases and collocations over single easy words. Write the explanations in Brazilian Portuguese. Your reply must match the learner level.'
+    'Rules: corrections is an empty array if there are no real mistakes, and gaps is an empty array if the learner used no Portuguese words. Give at most 3 corrections, at most 3 gaps and at most 4 vocab items. Do not repeat gap words in vocab. Prefer useful phrases and collocations over single easy words. Write explanations in Brazilian Portuguese. Your reply must match the learner level.'
   ].join('\n');
 }
+
+const PROVIDER_NAMES = { gemini: 'Gemini', groq: 'Groq', custom: 'o outro provedor' };
 
 function friendlyError(e) {
   const m = String(e && e.message || e);
   if (m === 'NO_KEY') return 'Falta a chave da API. Vá em Ajustes e cole sua chave.';
   if (m.startsWith('HTTP_429')) return 'Você bateu o limite gratuito por agora. Espere um minuto e tente de novo (ou volte amanhã se o limite diário acabou).';
+  if (/^HTTP_(500|502|503|504)/.test(m)) return 'O servidor da IA está sobrecarregado agora (alta demanda). Tente de novo em instantes.';
+  if (m === 'TIMEOUT') return 'A IA demorou demais para responder. Tente de novo.';
   if (m.startsWith('HTTP_401') || m.startsWith('HTTP_403')) return 'A chave foi recusada. Confira se copiou inteira, sem espaços, e se é do provedor certo.';
   if (m.startsWith('HTTP_400') && /api key|key not valid|API_KEY/i.test(m)) return 'A chave parece inválida. Confira se copiou inteira, sem espaços.';
   if (m.startsWith('HTTP_404')) return 'Esse modelo não foi encontrado. Troque o nome do modelo em Ajustes.';
   if (m === 'BLOCKED') return 'A IA bloqueou essa resposta. Tente falar de outro jeito.';
   if (m === 'BAD_JSON') return 'A IA respondeu num formato estranho. Tente de novo.';
-  if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return 'Sem conexão com a internet (ou a chamada foi bloqueada). Verifique e tente de novo.';
+  if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return 'Sem conexão com a internet (ou o provedor bloqueia chamadas feitas pelo navegador). Verifique e tente de novo.';
   return 'Erro: ' + m.replace(/^HTTP_\d+:?\s*/, '').slice(0, 220);
 }
 
-async function callAI(system, messages) {
-  const p = settings.provider;
-  const key = (settings.keys[p] || '').trim();
-  const model = (settings.models[p] || '').trim();
-  if (!key) throw new Error('NO_KEY');
-  let text = '';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+async function fetchT(url, opts, ms) {
+  const c = new AbortController();
+  const id = setTimeout(() => c.abort(), ms || 40000);
+  try { return await fetch(url, Object.assign({}, opts, { signal: c.signal })); }
+  catch (e) { if (e && e.name === 'AbortError') throw new Error('TIMEOUT'); throw e; }
+  finally { clearTimeout(id); }
+}
+
+function setStatus(t) {
+  const el = $('#thinking span:last-child');
+  if (el) el.textContent = t;
+}
+
+function hasKey(p) {
+  if (!(settings.keys[p] || '').trim()) return false;
+  if (p === 'custom') return !!((settings.customUrl || '').trim() && (settings.models.custom || '').trim());
+  return true;
+}
+
+// Lista de tentativas em ordem: o provedor escolhido (e o modelo reserva do Gemini),
+// depois os outros provedores que tiverem chave, se a troca automática estiver ligada.
+function attemptList() {
+  const order = [settings.provider].concat(['gemini', 'groq', 'custom'].filter((p) => p !== settings.provider));
+  const list = [];
+  order.forEach((p, idx) => {
+    if (!hasKey(p)) return;
+    if (idx > 0 && !settings.fallback) return;
+    const models = [settings.models[p]];
+    if (p === 'gemini' && settings.geminiBackup) models.push(settings.geminiBackup);
+    const seen = new Set();
+    models.forEach((m) => { m = (m || '').trim(); if (m && !seen.has(m)) { seen.add(m); list.push({ p, model: m }); } });
+  });
+  return list;
+}
+
+const retrySame = (e) => /^HTTP_(429|500|502|503|504)/.test(String(e && e.message)) || /^(TIMEOUT|BAD_JSON)$/.test(String(e && e.message)) || /Failed to fetch|NetworkError|Load failed/i.test(String(e && e.message));
+
+async function callAI(system, messages) {
+  const list = attemptList();
+  if (!list.length) throw new Error('NO_KEY');
+  let firstErr = null;
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i];
+    for (let t = 0; t < 2; t++) {
+      try {
+        const out = await callOne(a.p, a.model, system, messages);
+        lastUsed = a.p;
+        return out;
+      } catch (e) {
+        if (!firstErr) firstErr = e;
+        if (t === 0 && retrySame(e)) { setStatus(PROVIDER_NAMES[a.p] + ' está ocupado, tentando de novo...'); await sleep(1500); continue; }
+        break;
+      }
+    }
+    const nx = list[i + 1];
+    if (nx) setStatus(nx.p === a.p ? 'Tentando o modelo reserva...' : 'Trocando para ' + PROVIDER_NAMES[nx.p] + '...');
+  }
+  throw firstErr;
+}
+
+function chatUrl(p) {
+  if (p === 'groq') return 'https://api.groq.com/openai/v1/chat/completions';
+  let u = (settings.customUrl || '').trim().replace(/\/+$/, '');
+  if (!/\/chat\/completions$/.test(u)) u += '/chat/completions';
+  return u;
+}
+
+async function callOne(p, model, system, messages) {
+  const key = (settings.keys[p] || '').trim();
+  let text = '';
   if (p === 'gemini') {
     const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key);
     const body = {
@@ -114,7 +220,7 @@ async function callAI(system, messages) {
       contents: messages.map((m) => ({ role: m.role === 'user' ? 'user' : 'model', parts: [{ text: m.content }] })),
       generationConfig: { temperature: 0.7, responseMimeType: 'application/json' }
     };
-    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const r = await fetchT(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     if (!r.ok) throw new Error('HTTP_' + r.status + ': ' + (await errText(r)));
     const d = await r.json();
     const cand = d.candidates && d.candidates[0];
@@ -127,7 +233,7 @@ async function callAI(system, messages) {
       temperature: 0.7,
       response_format: { type: 'json_object' }
     };
-    const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    const r = await fetchT(chatUrl(p), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
       body: JSON.stringify(body)
@@ -153,7 +259,9 @@ function parseJSON(t) {
 function normalizeTutor(o) {
   const s = (x) => (x == null ? '' : String(x));
   return {
+    corrected_full: s(o.corrected_full),
     corrections: Array.isArray(o.corrections) ? o.corrections.filter((c) => c && c.corrected).slice(0, 4).map((c) => ({ original: s(c.original), corrected: s(c.corrected), corrected_pt: s(c.corrected_pt), why: s(c.why) })) : [],
+    gaps: Array.isArray(o.gaps) ? o.gaps.filter((g) => g && g.pt && g.en).slice(0, 4).map((g) => ({ pt: s(g.pt), en: s(g.en), example: s(g.example), example_pt: s(g.example_pt) })) : [],
     natural: s(o.natural), natural_pt: s(o.natural_pt),
     reply: s(o.reply), reply_pt: s(o.reply_pt),
     vocab: Array.isArray(o.vocab) ? o.vocab.filter((v) => v && v.en && v.pt).slice(0, 5).map((v) => ({ en: s(v.en), pt: s(v.pt), example: s(v.example) })) : []
@@ -172,6 +280,7 @@ function contextMessages() {
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false, micWanted = false, micRestarts = [], micBase = '';
+let recorder = null, recording = false, transcribing = false;
 
 function getVoices() {
   try { return (window.speechSynthesis && speechSynthesis.getVoices() || []).filter((v) => /^en/i.test(v.lang)); } catch (e) { return []; }
@@ -194,7 +303,14 @@ function speak(text, rate) {
 }
 
 function setMicUI() {
-  $('#micBtn').classList.toggle('on', micWanted);
+  const b = $('#micBtn');
+  b.classList.toggle('on', micWanted || recording);
+  b.classList.toggle('busy', transcribing);
+  b.disabled = transcribing;
+  $('#input').placeholder = recording ? 'Gravando... toque no microfone quando terminar'
+    : transcribing ? 'Transcrevendo o áudio...'
+    : micWanted ? 'Ouvindo... toque no microfone para parar'
+    : 'Fale ou escreva em inglês...';
 }
 
 // O microfone fica "ligado" até você tocar nele de novo. O Chrome encerra o
@@ -242,13 +358,83 @@ function startRec() {
   try { rec.start(); } catch (e) { micWanted = false; setMicUI(); toast('Não consegui iniciar o microfone'); }
 }
 
-function toggleMic() {
+function toggleBrowserMic() {
   if (!SR) { toast('Sem reconhecimento de voz aqui. Use o Chrome no Android.'); return; }
   if (micWanted) { stopMic(); return; }
   try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) { /* ignore */ }
   micWanted = true; micRestarts = [];
   setMicUI();
   startRec();
+}
+
+// Qual reconhecimento de voz usar: Whisper (Groq) grava o áudio inteiro e transcreve
+// depois que você toca para parar, então pausas para pensar não atrapalham.
+function sttMode() {
+  const m = settings.stt || 'auto';
+  const canWhisper = !!(settings.keys.groq || '').trim() && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+  if (m === 'browser') return 'browser';
+  if (m === 'auto') return canWhisper ? 'whisper' : 'browser';
+  if (!canWhisper) return 'need-key';
+  return m;
+}
+
+function toggleMic() {
+  const mode = sttMode();
+  if (mode === 'need-key') { toast('Para usar o Whisper, cole a chave do Groq em Ajustes. Usando o microfone do navegador.'); return toggleBrowserMic(); }
+  if (mode === 'browser') return toggleBrowserMic();
+  return toggleRecorder(mode === 'whisper-en');
+}
+
+async function toggleRecorder(forceEn) {
+  if (transcribing) return;
+  if (recording && recorder) { try { recorder.stop(); } catch (e) { /* ignore */ } return; }
+  try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch (e) { toast('Permita o microfone para este site (cadeado na barra do Chrome)'); return; }
+  const types = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+  const mime = types.find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
+  const chunks = [];
+  const r = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+  recorder = r;
+  r.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  r.onstop = async () => {
+    stream.getTracks().forEach((t) => t.stop());
+    recording = false; setMicUI();
+    if (r.discard) return;
+    const blob = new Blob(chunks, { type: r.mimeType || mime || 'audio/webm' });
+    if (blob.size < 1500) { toast('Não peguei áudio. Fale mais perto do microfone.'); return; }
+    await transcribeAudio(blob, forceEn);
+  };
+  r.start();
+  recording = true; setMicUI();
+}
+
+async function transcribeAudio(blob, forceEn) {
+  transcribing = true; setMicUI();
+  try {
+    const fd = new FormData();
+    const ext = /mp4/.test(blob.type) ? 'm4a' : /ogg/.test(blob.type) ? 'ogg' : 'webm';
+    fd.append('file', blob, 'audio.' + ext);
+    fd.append('model', 'whisper-large-v3-turbo');
+    fd.append('response_format', 'json');
+    fd.append('temperature', '0');
+    if (forceEn) fd.append('language', 'en');
+    fd.append('prompt', 'English practice conversation. The speaker is Brazilian and may say a Portuguese word, like janela.');
+    const r = await fetchT('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: 'Bearer ' + (settings.keys.groq || '').trim() }, body: fd }, 60000);
+    if (!r.ok) throw new Error('HTTP_' + r.status + ': ' + (await errText(r)));
+    const d = await r.json();
+    let text = String(d.text || '').trim();
+    if (/English practice conversation/i.test(text)) text = '';   // o Whisper às vezes devolve o prompt quando só ouve silêncio
+    if (!text) { toast('Não entendi o áudio. Tente de novo.'); }
+    else {
+      const input = $('#input');
+      input.value = (input.value.trim() ? input.value.trim() + ' ' : '') + text;
+      autosize();
+      if (settings.autoSend) sendFromInput();
+    }
+  } catch (e) { toast(friendlyError(e)); }
+  finally { transcribing = false; setMicUI(); }
 }
 
 /* ---------------- Cartões e repetição espaçada ---------------- */
@@ -305,10 +491,10 @@ function fmtWait(c, g) {
 function renderChat() {
   const box = $('#chat');
   if (!history.some((h) => !h.hidden)) {
-    const hasKey = !!(settings.keys[settings.provider] || '').trim();
+    const anyKey = ['gemini', 'groq', 'custom'].some(hasKey);
     box.innerHTML = '<div class="welcome"><h2>Vamos conversar?</h2>' +
       '<p class="muted">Fale (ou escreva) em inglês sobre o seu dia. Eu corrijo, mostro o jeito mais natural de dizer e guardo o que você aprendeu em flashcards.</p>' +
-      (hasKey
+      (anyKey
         ? '<button class="btn primary" id="startBtn">Começar a conversa</button>'
         : '<p>Primeiro, cole sua chave gratuita da IA nos Ajustes.</p><button class="btn primary" id="goSettings">Abrir Ajustes</button>') +
       '</div>';
@@ -330,8 +516,29 @@ function entryHTML(h) {
   const d = h.data;
   let html = '<div class="tutor" data-id="' + h.id + '">';
 
+  if (d.corrected_full) {
+    const df = h.userText ? diffHTML(h.userText, d.corrected_full) : null;
+    html += '<div class="card"><h3>O que você disse</h3>' +
+      (df ? '<div class="orig">' + df.a + '</div>' : '') +
+      '<h3 style="margin-top:12px">Corrigido</h3><div class="natural-text">' + (df ? df.b : esc(d.corrected_full)) + '</div>' +
+      (df && !df.changed ? '<div class="why">Nenhum erro encontrado. Boa!</div>' : '') +
+      '<div class="actions"><button class="btn small" data-act="speak" data-text="' + esc(d.corrected_full) + '">Ouvir</button>' +
+      '<button class="btn small" data-act="speak-slow" data-text="' + esc(d.corrected_full) + '">Ouvir devagar</button></div></div>';
+  }
+
+  if (d.gaps && d.gaps.length) {
+    html += '<div class="card"><h3>Palavras que faltaram</h3><div class="chips">' + d.gaps.map((g, j) =>
+      '<div class="vocab"><div class="txt"><div class="en"><span class="dr">' + esc(g.pt) + '</span> <span class="muted">em inglês:</span> <span class="dg">' + esc(g.en) + '</span></div>' +
+      (g.example ? '<div class="ex">' + esc(g.example) + '</div>' : '') +
+      (g.example_pt ? '<div class="pt" style="margin:0">' + esc(g.example_pt) + '</div>' : '') + '</div>' +
+      '<div class="row" style="flex-direction:column;gap:6px;align-items:stretch">' +
+      '<button class="btn small" data-act="speak" data-text="' + esc(g.example || g.en) + '">Ouvir</button>' +
+      '<button class="btn small" data-act="save-gap" data-j="' + j + '"' + (savedKey(g.en) ? ' disabled>Salvo' : '>Salvar') + '</button></div></div>'
+    ).join('') + '</div></div>';
+  }
+
   if (d.corrections.length) {
-    html += '<div class="card"><h3>Correções</h3>' + d.corrections.map((c, j) =>
+    html += '<div class="card"><h3>' + (d.corrected_full ? 'O que mudou e por quê' : 'Correções') + '</h3>' + d.corrections.map((c, j) =>
       '<div class="corr">' +
       (c.original ? '<div class="old">' + esc(c.original) + '</div>' : '') +
       '<div class="new">' + esc(c.corrected) + '</div>' +
@@ -340,7 +547,7 @@ function entryHTML(h) {
       '<div class="actions"><button class="btn small" data-act="speak" data-text="' + esc(c.corrected) + '">Ouvir</button>' +
       '<button class="btn small" data-act="save-corr" data-j="' + j + '"' + (savedKey(c.corrected) ? ' disabled>Salvo' : '>Salvar cartão') + '</button></div></div>'
     ).join('') + '</div>';
-  } else if (d.natural) {
+  } else if (d.natural && !d.corrected_full) {
     html += '<div class="card"><h3>Correções</h3><div class="new">Sem erros. Boa!</div></div>';
   }
 
@@ -400,10 +607,12 @@ async function runTutorTurn() {
   try {
     const raw = await callAI(tutorSystem(), contextMessages());
     const data = normalizeTutor(raw);
-    const entry = { id: uid(), role: 'tutor', data };
+    const lastUser = history.slice().reverse().find((x) => x.role === 'user' && !x.hidden);
+    const entry = { id: uid(), role: 'tutor', data, userText: lastUser ? lastUser.text : '' };
     history.push(entry); saveHistory();
     if (settings.autoSave) {
-      const list = data.corrections.map((c) => ({ en: c.corrected, pt: c.corrected_pt, note: (c.original ? 'Você disse: ' + c.original + '. ' : '') + c.why, kind: 'correção' }))
+      const list = data.gaps.map((g) => ({ en: g.en, pt: g.pt, note: g.example ? 'Ex.: ' + g.example + (g.example_pt ? ' (' + g.example_pt + ')' : '') : '', kind: 'palavra nova' }))
+        .concat(data.corrections.map((c) => ({ en: c.corrected, pt: c.corrected_pt, note: (c.original ? 'Você disse: ' + c.original + '. ' : '') + c.why, kind: 'correção' })))
         .concat(data.vocab.map((v) => ({ en: v.en, pt: v.pt, note: v.example ? 'Ex.: ' + v.example : '', kind: 'vocabulário' })));
       const n = addCards(list);
       if (n) toast(n + (n === 1 ? ' cartão salvo' : ' cartões salvos'));
@@ -422,6 +631,7 @@ function sendFromInput() {
   const text = input.value.trim();
   if (!text || busy) return;
   if (micWanted || listening) { micWanted = false; setMicUI(); if (rec) { try { rec.abort(); } catch (e) { /* ignore */ } } }
+  if (recording && recorder) { recorder.discard = true; try { recorder.stop(); } catch (e) { /* ignore */ } }
   input.value = ''; autosize();
   history.push({ id: uid(), role: 'user', text });
   saveHistory();
@@ -464,6 +674,10 @@ function onChatClick(e) {
   } else if (act === 'save-vocab' && entry) {
     const v = entry.data.vocab[+b.dataset.j];
     addCards([{ en: v.en, pt: v.pt, note: v.example ? 'Ex.: ' + v.example : '', kind: 'vocabulário' }]);
+    toast('Cartão salvo'); b.disabled = true; b.textContent = 'Salvo';
+  } else if (act === 'save-gap' && entry) {
+    const g = entry.data.gaps[+b.dataset.j];
+    addCards([{ en: g.en, pt: g.pt, note: g.example ? 'Ex.: ' + g.example + (g.example_pt ? ' (' + g.example_pt + ')' : '') : '', kind: 'palavra nova' }]);
     toast('Cartão salvo'); b.disabled = true; b.textContent = 'Salvo';
   } else if (act === 'retry') {
     b.closest('.card').remove(); runTutorTurn();
@@ -655,7 +869,7 @@ function renderQuiz() {
   if (qz.i >= qz.items.length) {
     const total = qz.items.length;
     el.innerHTML = '<div class="score">' + qz.score + '/' + total + '</div><p style="text-align:center" class="muted">' + qz.title + '</p>' +
-      (qz.missed.length ? '<h3>Para rever</h3>' + qz.missed.map((m) => '<div class="item"><div class="txt"><div class="en">' + esc(m.answer) + '</div><div class="meta">' + esc(m.q) + '</div></div></div>').join('') : '<div class="box">Gabaritou! Muito bom.</div>') +
+      (qz.missed.length ? '<h3>Para rever</h3>' + qz.missed.map((m) => '<div class="item"><div class="txt">' + compareHTML(m, m.chosen) + (m.explain ? '<div class="why">' + esc(m.explain) + '</div>' : '') + '</div></div>').join('') : '<div class="box">Gabaritou! Muito bom.</div>') +
       '<div class="row" style="margin-top:14px"><button class="btn primary grow" id="qLocal">Novo quiz dos cartões</button><button class="btn grow" id="qAI">Quiz com IA</button></div>' +
       '<div class="row" style="margin-top:10px"><button class="btn small" id="qExit">Sair</button></div>';
     return;
@@ -677,6 +891,20 @@ function renderQuiz() {
   if (qz.answered && qz.last) paintFeedback(qz.last);
 }
 
+const fillBlank = (sentence, word, cls) => esc(sentence).replace('____', '<span class="' + cls + '">' + esc(word) + '</span>');
+
+// Mostra, em vermelho, o que você errou e, em verde, o que era certo.
+function compareHTML(q, chosen) {
+  if (q.kind === 'type') {
+    const df = diffHTML(chosen, q.answer);
+    return '<div class="cmp"><div><span class="lab">Você escreveu</span>' + df.a + '</div><div><span class="lab">Certo</span>' + df.b + '</div></div>';
+  }
+  if (String(q.q).includes('____')) {
+    return '<div class="cmp"><div><span class="lab">Você marcou</span>' + fillBlank(q.q, chosen, 'dr') + '</div><div><span class="lab">Certo</span>' + fillBlank(q.q, q.answer, 'dg') + '</div></div>';
+  }
+  return '<div class="cmp"><div><span class="lab">Você marcou</span><span class="dr">' + esc(chosen) + '</span></div><div><span class="lab">Certo</span><span class="dg">' + esc(q.answer) + '</span></div></div>';
+}
+
 function paintFeedback(f) {
   const q = qz.items[qz.i];
   if (q.kind === 'mc') {
@@ -686,10 +914,14 @@ function paintFeedback(f) {
       else if (txt === f.chosen) b.classList.add('wrong');
     });
   } else {
-    const t = $('#typed'); if (t) t.value = f.chosen;
+    const t = $('#typed');
+    if (t) { t.value = f.chosen; t.classList.add(f.ok ? 'okc' : 'badc'); }
   }
+  let detail = '';
+  if (!f.ok || f.close) detail = compareHTML(q, f.chosen);
+  else detail = '<div style="margin-top:4px">' + (String(q.q).includes('____') ? fillBlank(q.q, q.answer, 'dg') : '<span class="dg">' + esc(q.answer) + '</span>') + '</div>';
   $('#fb').innerHTML = '<div class="feedback ' + (f.ok ? 'ok' : 'no') + '"><b>' + (f.ok ? (f.close ? 'Certo (quase, confira a grafia)' : 'Correto!') : 'Não foi dessa vez') + '</b>' +
-    '<div style="margin-top:4px">' + esc(q.answer) + '</div>' +
+    detail +
     (q.explain ? '<div class="why">' + esc(q.explain) + '</div>' : '') +
     '<div class="actions"><button class="btn small" data-act="speak" data-text="' + esc(q.speakAnswer || q.answer) + '">Ouvir</button></div></div>' +
     '<button class="btn primary" style="width:100%;margin-top:6px" id="qNext">' + (qz.i + 1 >= qz.items.length ? 'Ver resultado' : 'Próxima') + '</button>';
@@ -709,7 +941,7 @@ function answerQuiz(chosen) {
   qz.last = { ok, close, chosen };
   if (ok) qz.score++;
   else {
-    qz.missed.push(q);
+    qz.missed.push(Object.assign({}, q, { chosen }));
     const c = q.id && cards.find((x) => x.id === q.id);
     if (c && c.due > Date.now()) { c.due = Date.now(); saveCards(); }
   }
@@ -785,48 +1017,65 @@ function renderSettings() {
   const p = settings.provider;
   const voices = getVoices();
   const sw = (id, label, hint) => '<div class="sw"><div><div>' + label + '</div>' + (hint ? '<div class="muted small">' + hint + '</div>' : '') + '</div><input type="checkbox" id="' + id + '"' + (settings[id] ? ' checked' : '') + '></div>';
+  const fld = (id, label, val, ph, type) => '<label class="lbl">' + label + '</label><input class="field" id="' + id + '" type="' + (type || 'text') + '" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="' + esc(ph || '') + '" value="' + esc(val) + '">';
+  const opt = (v, label, cur) => '<option value="' + v + '"' + (cur === v ? ' selected' : '') + '>' + label + '</option>';
   el.innerHTML = '<h2>IA</h2>' +
-    '<label class="lbl">Provedor (os dois têm camada gratuita)</label>' +
-    '<select class="field" id="provider"><option value="gemini"' + (p === 'gemini' ? ' selected' : '') + '>Google Gemini</option><option value="groq"' + (p === 'groq' ? ' selected' : '') + '>Groq</option></select>' +
-    '<label class="lbl">Chave da API</label><input class="field" id="apiKey" type="password" autocomplete="off" placeholder="Cole sua chave aqui" value="' + esc(settings.keys[p]) + '">' +
-    '<p class="muted small">' + (p === 'gemini'
-      ? 'Crie grátis em <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.'
-      : 'Crie grátis em <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a>.') +
-    ' A chave fica só neste aparelho.</p>' +
-    '<label class="lbl">Modelo</label><input class="field" id="model" autocapitalize="off" spellcheck="false" value="' + esc(settings.models[p]) + '">' +
-    '<div class="row" style="margin-top:10px"><button class="btn" id="testBtn">Testar conexão</button><button class="btn small" id="resetModel">Modelo padrão</button></div>' +
+    '<label class="lbl">Provedor principal</label>' +
+    '<select class="field" id="provider">' + opt('gemini', 'Google Gemini', p) + opt('groq', 'Groq', p) + opt('custom', 'Outro (avançado)', p) + '</select>' +
+    sw('fallback', 'Trocar de provedor sozinho se falhar', 'Se o principal estiver lotado, o app tenta o modelo reserva e os outros provedores que tiverem chave') +
+    '<div class="box"><b>Google Gemini</b>' +
+    fld('key_gemini', 'Chave da API', settings.keys.gemini, 'Cole sua chave aqui', 'password') +
+    '<p class="muted small">Grátis em <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a></p>' +
+    fld('model_gemini', 'Modelo', settings.models.gemini) +
+    fld('geminiBackup', 'Modelo reserva (usado se o principal estiver lotado)', settings.geminiBackup) + '</div>' +
+    '<div class="box"><b>Groq</b>' +
+    fld('key_groq', 'Chave da API', settings.keys.groq, 'Cole sua chave aqui', 'password') +
+    '<p class="muted small">Grátis em <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a>. Esta chave também liga o reconhecimento de voz Whisper.</p>' +
+    fld('model_groq', 'Modelo', settings.models.groq) + '</div>' +
+    '<details class="box"' + (p === 'custom' || settings.customUrl ? ' open' : '') + '><summary><b>Outro provedor (avançado)</b></summary>' +
+    '<p class="muted small">Serve para qualquer serviço compatível com o formato da OpenAI (DeepSeek, OpenRouter, Mistral...). Alguns bloqueiam chamadas feitas direto do navegador, e o Testar conexão mostra se é o caso. Confira o endereço e o nome do modelo no site do provedor.</p>' +
+    fld('customUrl', 'Endereço base (ex.: https://api.deepseek.com)', settings.customUrl) +
+    fld('key_custom', 'Chave da API', settings.keys.custom, '', 'password') +
+    fld('model_custom', 'Modelo', settings.models.custom) + '</details>' +
+    '<p class="muted small">As chaves ficam só neste aparelho.</p>' +
+    '<div class="row" style="margin-top:6px"><button class="btn" id="testBtn">Testar conexão</button><button class="btn small" id="resetModel">Modelos padrão</button></div>' +
     '<h2>Estudo</h2>' +
     '<label class="lbl">Seu nível de inglês</label><select class="field" id="level">' + ['A2', 'B1', 'B2', 'C1'].map((l) => '<option' + (settings.level === l ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
-    sw('autoSave', 'Salvar cartões automaticamente', 'Correções e vocabulário viram flashcards sozinhos') +
+    sw('autoSave', 'Salvar cartões automaticamente', 'Correções, palavras novas e vocabulário viram flashcards sozinhos') +
     sw('autoSpeak', 'Ler a resposta do tutor em voz alta') +
     sw('autoSend', 'Enviar ao terminar de falar', 'Se estiver desligado, você confere o texto e toca em enviar') +
     '<h2>Voz</h2>' +
-    '<label class="lbl">Voz em inglês</label><select class="field" id="voice"><option value="">Automática</option>' + voices.map((v) => '<option value="' + esc(v.voiceURI) + '"' + (settings.voiceURI === v.voiceURI ? ' selected' : '') + '>' + esc(v.name + ' (' + v.lang + ')') + '</option>').join('') + '</select>' +
+    '<label class="lbl">Reconhecimento da sua fala</label><select class="field" id="stt">' +
+    opt('auto', 'Automático (Whisper se tiver chave do Groq)', settings.stt) + opt('whisper', 'Whisper, detecta o idioma (aceita palavras em português)', settings.stt) + opt('whisper-en', 'Whisper, só inglês', settings.stt) + opt('browser', 'Microfone do navegador', settings.stt) + '</select>' +
+    '<p class="muted small">Com o Whisper, você toca no microfone, fala o quanto quiser (pode pausar para pensar) e toca de novo para transcrever.</p>' +
+    '<label class="lbl">Voz que lê o inglês</label><select class="field" id="voice"><option value="">Automática</option>' + voices.map((v) => '<option value="' + esc(v.voiceURI) + '"' + (settings.voiceURI === v.voiceURI ? ' selected' : '') + '>' + esc(v.name + ' (' + v.lang + ')') + '</option>').join('') + '</select>' +
     '<label class="lbl">Velocidade: <span id="rateVal">' + Number(settings.rate).toFixed(2) + '</span></label><input type="range" id="rate" min="0.5" max="1.2" step="0.05" value="' + settings.rate + '" style="width:100%">' +
     '<div class="row" style="margin-top:8px"><button class="btn small" id="voiceTest">Testar voz</button></div>' +
     '<h2>Dados</h2><p class="muted small">Tudo fica no navegador deste celular. Se limpar os dados do Chrome, os cartões somem. Faça backup de vez em quando.</p>' +
     '<div class="row"><button class="btn" id="exportBtn">Exportar backup</button><button class="btn" id="importBtn">Importar backup</button><input type="file" id="importFile" accept="application/json" hidden></div>' +
     '<div class="row" style="margin-top:10px"><button class="btn danger small" id="clearChat">Limpar conversa</button></div>' +
     (installEvt ? '<div class="row" style="margin-top:14px"><button class="btn primary" id="installBtn">Instalar o app na tela inicial</button></div>' : '') +
-    '<p class="muted small" style="margin-top:16px">Dica: o reconhecimento de voz às vezes corrige sua gramática sozinho. Se quiser ver seus erros de verdade, confira o texto antes de enviar ou escreva à mão de vez em quando.</p>';
+    '<p class="muted small" style="margin-top:16px">Dica: o microfone do navegador às vezes corrige sua gramática sozinho e esconde seus erros. O Whisper costuma escrever o que você realmente disse.</p>';
 }
 
 function onSettingsEvent(e) {
   const t = e.target;
   if (e.type === 'change' || e.type === 'input') {
-    if (t.id === 'provider') { settings.provider = t.value; saveSettings(); renderSettings(); return; }
-    if (t.id === 'apiKey') { settings.keys[settings.provider] = t.value.trim(); saveSettings(); return; }
-    if (t.id === 'model') { settings.models[settings.provider] = t.value.trim(); saveSettings(); return; }
-    if (t.id === 'level') { settings.level = t.value; saveSettings(); return; }
-    if (t.id === 'voice') { settings.voiceURI = t.value; saveSettings(); return; }
-    if (t.id === 'rate') { settings.rate = +t.value; $('#rateVal').textContent = (+t.value).toFixed(2); saveSettings(); return; }
-    if (['autoSave', 'autoSpeak', 'autoSend'].includes(t.id)) { settings[t.id] = t.checked; saveSettings(); return; }
-    if (t.id === 'importFile' && t.files[0]) importBackup(t.files[0]);
+    const id = t.id || '';
+    if (id === 'provider') { settings.provider = t.value; saveSettings(); return; }
+    if (id.startsWith('key_')) { settings.keys[id.slice(4)] = t.value.trim(); saveSettings(); return; }
+    if (id.startsWith('model_')) { settings.models[id.slice(6)] = t.value.trim(); saveSettings(); return; }
+    if (id === 'geminiBackup' || id === 'customUrl') { settings[id] = t.value.trim(); saveSettings(); return; }
+    if (id === 'level' || id === 'stt') { settings[id] = t.value; saveSettings(); return; }
+    if (id === 'voice') { settings.voiceURI = t.value; saveSettings(); return; }
+    if (id === 'rate') { settings.rate = +t.value; $('#rateVal').textContent = (+t.value).toFixed(2); saveSettings(); return; }
+    if (['autoSave', 'autoSpeak', 'autoSend', 'fallback'].includes(id)) { settings[id] = t.checked; saveSettings(); return; }
+    if (id === 'importFile' && t.files[0]) importBackup(t.files[0]);
     return;
   }
   if (e.type === 'click') {
     if (t.closest('#testBtn')) testConnection(t.closest('#testBtn'));
-    else if (t.closest('#resetModel')) { settings.models[settings.provider] = DEFAULTS.models[settings.provider]; saveSettings(); renderSettings(); }
+    else if (t.closest('#resetModel')) { settings.models.gemini = DEFAULTS.models.gemini; settings.models.groq = DEFAULTS.models.groq; settings.geminiBackup = DEFAULTS.geminiBackup; saveSettings(); renderSettings(); toast('Modelos padrão restaurados'); }
     else if (t.closest('#voiceTest')) speak('Hi! This is how I will sound. Tell me about your day.');
     else if (t.closest('#exportBtn')) exportBackup();
     else if (t.closest('#importBtn')) $('#importFile').click();
@@ -839,13 +1088,13 @@ async function testConnection(btn) {
   btn.disabled = true; const old = btn.textContent; btn.textContent = 'Testando...';
   try {
     const r = await callAI('Respond with ONLY this JSON: {"ok":true}', [{ role: 'user', content: 'ping' }]);
-    toast(r && r.ok ? 'Conexão funcionando!' : 'Conectou, mas a resposta veio diferente');
+    toast(r && r.ok ? 'Conexão funcionando! (' + PROVIDER_NAMES[lastUsed].replace('o outro provedor', 'outro provedor') + ')' : 'Conectou, mas a resposta veio diferente');
   } catch (e) { toast(friendlyError(e)); }
   btn.disabled = false; btn.textContent = old;
 }
 
 function exportBackup() {
-  const s = Object.assign({}, settings, { keys: { gemini: '', groq: '' } });
+  const s = Object.assign({}, settings, { keys: { gemini: '', groq: '', custom: '' } });
   const blob = new Blob([JSON.stringify({ app: 'speak-up', version: 1, exported: new Date().toISOString(), settings: s, cards, history: history.slice(-60) }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);

@@ -126,3 +126,18 @@ a{color:var(--accent)}
 #toast{position:fixed;left:50%;bottom:90px;transform:translate(-50%,20px);background:#e8ecf4;color:#101521;
   padding:10px 16px;border-radius:22px;font-size:14px;opacity:0;pointer-events:none;transition:.25s;max-width:88vw;text-align:center;z-index:50}
 #toast.show{opacity:1;transform:translate(-50%,0)}
+
+/* destaques de erro (vermelho) e acerto (verde) */
+.dr{color:var(--bad);font-weight:700;background:rgba(252,129,129,.14);border-radius:4px;padding:0 3px}
+.dg{color:var(--good);font-weight:700;background:rgba(104,211,145,.14);border-radius:4px;padding:0 3px}
+.orig{font-size:17px;line-height:1.6}
+.natural-text{line-height:1.6}
+.cmp{margin-top:8px;display:flex;flex-direction:column;gap:6px;line-height:1.6}
+.cmp .lab{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.7px}
+.opt.wrong{color:var(--bad)}
+.opt.right{color:var(--good)}
+.typed.okc{border-color:var(--good);color:var(--good)}
+.typed.badc{border-color:var(--bad);color:var(--bad)}
+.mic.busy{opacity:.6}
+.mic[disabled]{cursor:default}
+details.box summary{cursor:pointer}
