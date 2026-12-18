@@ -118,21 +118,21 @@ const LEVEL_HINT = {
 };
 
 const SCENARIOS = {
-  free: { label: 'Conversa livre', desc: 'Falar sobre o seu dia.', system: '',
+  free: { label: 'Conversa livre', who: 'Tutor', desc: 'Falar sobre o seu dia.', system: '',
     opener: '(The learner just opened the app. Greet them in one short sentence and ask how their day is going. Leave corrections empty and natural empty.)' },
-  anamnese: { label: 'Anamnese (médico e paciente)', desc: 'Você é o médico e a IA é o paciente.',
+  anamnese: { label: 'Anamnese (médico e paciente)', who: 'Paciente', desc: 'Você é o médico e a IA é o paciente.',
     system: 'ROLE-PLAY: you play a patient with a plausible, common condition that you choose yourself and NEVER name. The learner is the doctor taking a medical history in English. In "reply" stay fully in character as the patient: short, natural answers, giving information only when asked, like a real patient (lay words, not medical jargon). Still correct the learner\'s English as usual, and prefer clinical vocabulary and history-taking phrases ("How long have you had...", "Does it radiate...") in vocab. Keep "reply" to 1 to 3 short sentences; you do not need to end it with a question.',
     opener: '(Start the role-play now. You are the patient who just walked into the doctor\'s office. Say a short greeting and state your main complaint in lay words, in character. Leave corrections empty and natural empty.)' },
-  caso: { label: 'Apresentar caso clínico', desc: 'Você apresenta um caso e o preceptor pergunta.',
+  caso: { label: 'Apresentar caso clínico', who: 'Preceptor', desc: 'Você apresenta um caso e o preceptor pergunta.',
     system: 'ROLE-PLAY: you are an attending physician on morning rounds. The learner is a medical student presenting a clinical case in English (identification, chief complaint, history, exam, assessment, plan). In "reply" react as the attending: one brief comment and ONE clinical question (differential, next test, treatment). Still correct the learner\'s English as usual, and put presentation phrases and medical terms in vocab.',
     opener: '(Start the role-play now. You are the attending on rounds. Greet the student in one short sentence and ask them to present their patient. Leave corrections empty and natural empty.)' },
-  explicar: { label: 'Explicar para o paciente', desc: 'Explicar diagnóstico e exames em linguagem simples.',
+  explicar: { label: 'Explicar para o paciente', who: 'Paciente', desc: 'Explicar diagnóstico e exames em linguagem simples.',
     system: 'ROLE-PLAY: you are a patient with no medical training. The learner is a doctor explaining a diagnosis, an exam or a treatment in English. In "reply" react as the patient: say what you did not understand or ask a worried, simple question. Still correct the learner\'s English as usual, and in vocab give plain-language ways to say medical things.',
     opener: '(Start the role-play now. You are a patient waiting for test results. Greet the doctor in one short sentence and ask what the results mean, in lay words. Leave corrections empty and natural empty.)' },
-  residencia: { label: 'Entrevista de residência', desc: 'Entrevista formal, a IA é o entrevistador.',
+  residencia: { label: 'Entrevista de residência', who: 'Entrevistador', desc: 'Entrevista formal, a IA é o entrevistador.',
     system: 'ROLE-PLAY: you are the program director interviewing the learner for a medical residency position. In "reply" act as the interviewer: a brief reaction and ONE typical interview question (motivation, strengths, a difficult situation, why this specialty). Still correct the learner\'s English as usual, and put formal interview phrases in vocab.',
     opener: '(Start the role-play now. You are the interviewer. Welcome the candidate in one short sentence and ask the first question, for example to introduce themselves. Leave corrections empty and natural empty.)' },
-  viagem: { label: 'Viagem (aeroporto, hotel, restaurante)', desc: 'Situações do dia a dia fora do país.',
+  viagem: { label: 'Viagem (aeroporto, hotel, restaurante)', who: 'Atendente', desc: 'Situações do dia a dia fora do país.',
     system: 'ROLE-PLAY: you play staff in everyday travel situations (airport check-in, hotel front desk, restaurant, taxi). Start in one situation and move to another after a few turns. In "reply" speak as the staff member, naturally and briefly. Still correct the learner\'s English as usual, and put useful travel phrases in vocab.',
     opener: '(Start the role-play now. You are an airport check-in agent. Greet the traveler in one short sentence and ask for their passport and destination. Leave corrections empty and natural empty.)' }
 };
@@ -255,6 +255,7 @@ const retrySame = (e) => /^HTTP_(429|500|502|503|504)/.test(String(e && e.messag
 async function callAI(system, messages, check) {
   const list = attemptList();
   if (!list.length) throw new Error('NO_KEY');
+  cancelFlag = false;   // um cancelamento antigo não pode derrubar a próxima chamada
   const t0 = Date.now();
   let firstErr = null;
   for (let i = 0; i < list.length; i++) {
@@ -438,9 +439,9 @@ function startRec() {
     if (hf) { clearTimeout(hfTimer); hfTimer = setTimeout(hfSend, 2500); }
   };
   rec.onerror = (e) => {
-    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { micWanted = false; toast('Permita o microfone para este site (cadeado na barra do Chrome)'); }
-    else if (e.error === 'network') { micWanted = false; toast('O reconhecimento de voz precisa de internet'); }
-    else if (e.error !== 'no-speech' && e.error !== 'aborted') { micWanted = false; toast('Erro no microfone: ' + e.error); }
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { micWanted = false; toast('Permita o microfone para este site (cadeado na barra do Chrome)'); if (hf) setHF(false); }
+    else if (e.error === 'network') { micWanted = false; toast('O reconhecimento de voz precisa de internet'); if (hf) setHF(false); }
+    else if (e.error !== 'no-speech' && e.error !== 'aborted') { micWanted = false; toast('Erro no microfone: ' + e.error); if (hf) setHF(false); }
     // "no-speech" e "aborted": o onend reinicia se o microfone ainda estiver ligado
   };
   rec.onend = () => {
@@ -636,6 +637,7 @@ function setHF(on) {
 
 async function hfListen() {
   if (!hf || busy || recording || micWanted || transcribing) return;
+  try { if (window.speechSynthesis && speechSynthesis.speaking) { setTimeout(hfListen, 500); return; } } catch (e) { /* ignore */ }   // espera a voz terminar, para o microfone não ouvir o próprio app
   const mode = sttMode();
   if (mode === 'whisper' || mode === 'whisper-en') {
     const res = await recordOnce({ vad: true });
@@ -674,8 +676,9 @@ function hfSend() {
 function hfCheckIdle() {
   if (!hf || busy) return;
   if (!$('#input').value.trim()) {
-    if (++hfMiss >= 3) { toast('Mãos livres desligado: não ouvi nada.'); setHF(false); }
-    else hfTimer = setTimeout(hfCheckIdle, 20000);
+    if (++hfMiss >= 3) { toast('Mãos livres desligado: não ouvi nada.'); setHF(false); return; }
+    if (!micWanted && !recording) hfListen();   // o microfone parou sozinho: liga de novo
+    hfTimer = setTimeout(hfCheckIdle, 20000);
   }
 }
 
@@ -925,7 +928,7 @@ function entryHTML(h, isLast) {
   }
 
   if (d.reply) {
-    html += '<div class="card reply"><h3>Tutor</h3><div class="natural-text">' + esc(d.reply) + '</div>' +
+    html += '<div class="card reply"><h3>' + esc(currentScenario().who || 'Tutor') + '</h3><div class="natural-text">' + esc(d.reply) + '</div>' +
       '<div class="pt" data-role="reply-pt" hidden>' + esc(d.reply_pt) + '</div>' +
       '<div class="actions"><button class="btn small" data-act="speak" data-text="' + esc(d.reply) + '">Ouvir</button>' +
       '<button class="btn small" data-act="speak-slow" data-text="' + esc(d.reply) + '">Devagar</button>' +
@@ -990,7 +993,7 @@ async function runTutorTurn() {
       if (n) toast(n + (n === 1 ? ' cartão salvo' : ' cartões salvos'));
     }
     renderChat();
-    if (hf && data.reply) speak(data.reply, null, () => { if (hf && !busy) hfListen(); });
+    if (hf && data.reply) speak(data.reply, null, () => setTimeout(() => { if (hf && !busy) hfListen(); }, 0));
     else if (settings.autoSpeak && data.reply) speak(data.reply);
   } catch (e) {
     if (hf) { setHF(false); toast('Mãos livres pausado por causa de um erro'); }
@@ -1077,7 +1080,10 @@ function onChatClick(e) {
     }
   } else if (act === 'regen') {
     const last = history[history.length - 1];
-    if (!busy && last && last.role === 'tutor') { history.pop(); saveHistory(); runTutorTurn(); }
+    if (!busy && last && last.role === 'tutor') {
+      errorsLog = errorsLog.filter((x) => !String(x.id).startsWith(last.id + '-')); saveErrors();
+      history.pop(); saveHistory(); runTutorTurn();
+    }
   } else if (act === 'retry') {
     b.closest('.card').remove(); runTutorTurn();
   } else if (act === 'to-settings') switchTab('settings');
@@ -1276,7 +1282,7 @@ async function startAIQuiz() {
     if (!qs.length) throw new Error('BAD_JSON');
     const items = qs.slice(0, 8).map((q) => {
       const right = String(q.options[q.answer]);
-      return { kind: 'mc', prompt: 'Complete a frase:', q: String(q.sentence), options: shuffle(q.options.map(String)), answer: right, explain: String(q.explain_pt || ''), speakAnswer: String(q.sentence).replace('____', right) };
+      return { kind: 'mc', prompt: 'Complete a frase:', q: String(q.sentence), options: shuffle(Array.from(new Set(q.options.map(String)))), answer: right, explain: String(q.explain_pt || ''), speakAnswer: String(q.sentence).replace('____', right) };
     });
     qz = { items, i: 0, score: 0, missed: [], answered: false, loading: false, title: 'Quiz com IA' };
   } catch (e) {
@@ -1548,8 +1554,7 @@ function renderSettings() {
     '<label class="lbl">Voz que lê o inglês</label><select class="field" id="voice"><option value="">Automática</option>' + voices.map((v) => '<option value="' + esc(v.voiceURI) + '"' + (settings.voiceURI === v.voiceURI ? ' selected' : '') + '>' + esc(v.name + ' (' + v.lang + ')') + '</option>').join('') + '</select>' +
     '<label class="lbl">Velocidade: <span id="rateVal">' + Number(settings.rate).toFixed(2) + '</span></label><input type="range" id="rate" min="0.5" max="1.2" step="0.05" value="' + settings.rate + '" style="width:100%">' +
     '<div class="row" style="margin-top:8px"><button class="btn small" id="voiceTest">Testar voz</button></div>' +
-    '<h2>Dados</h2><p class="muted small">Tudo fica no navegador deste celular. Se limpar os dados do Chrome, os cartões somem. Faça backup de vez em quando.</p>' +
-    '<p class="muted small">Seus dados ficam só neste aparelho. ' + (stats.lastBackup ? 'Último backup: ' + new Date(stats.lastBackup).toLocaleDateString('pt-BR') + '.' : 'Você ainda não fez nenhum backup.') + '</p>' +
+    '<h2>Dados</h2><p class="muted small">Tudo fica no navegador deste celular. Se limpar os dados do Chrome, os cartões somem. Faça backup de vez em quando. ' + (stats.lastBackup ? 'Último backup: ' + new Date(stats.lastBackup).toLocaleDateString('pt-BR') + '.' : 'Você ainda não fez nenhum backup.') + '</p>' +
     '<div class="row"><button class="btn" id="exportBtn">Exportar backup</button><button class="btn" id="importBtn">Importar backup</button><input type="file" id="importFile" accept="application/json" hidden></div>' +
     '<div class="row" style="margin-top:10px"><button class="btn danger small" id="clearChat">Limpar conversa</button></div>' +
     (installEvt ? '<div class="row" style="margin-top:14px"><button class="btn primary" id="installBtn">Instalar o app na tela inicial</button></div>' : '') +
@@ -1569,7 +1574,7 @@ function onSettingsEvent(e) {
     if (id === 'voice') { settings.voiceURI = t.value; saveSettings(); return; }
     if (id === 'rate') { settings.rate = +t.value; $('#rateVal').textContent = (+t.value).toFixed(2); saveSettings(); return; }
     if (['autoSave', 'autoSpeak', 'autoSend', 'fallback'].includes(id)) { settings[id] = t.checked; saveSettings(); return; }
-    if (id === 'importFile' && t.files[0]) importBackup(t.files[0]);
+    if (id === 'importFile' && t.files[0]) { importBackup(t.files[0]); t.value = ''; }
     return;
   }
   if (e.type === 'click') {
@@ -1685,6 +1690,9 @@ function init() {
   }
 
   updateBadge();
+  setInterval(updateBadge, 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { updateBadge(); if (currentTab === 'review' && !rv.active) renderReview(); } });
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* ignore */ }   // pede ao Chrome para não apagar seus dados sozinho
   updateLangBtn();
   renderChat();
   if (LS.get('su_stats', null) === null) saveStats();
