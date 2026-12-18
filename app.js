@@ -23,6 +23,8 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const shuffle = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const norm = (s) => String(s || '').toLowerCase().replace(/[’']/g, "'").replace(/[^a-z0-9' ]+/g, ' ').replace(/\s+/g, ' ').trim();
 const DAY = 86400000;
+// para buscas: ignora maiúsculas e acentos ("nao" acha "não")
+const fold = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 let toastTimer = null;
 function toast(msg) {
@@ -49,7 +51,9 @@ const DEFAULTS = {
   autoSave: true,
   autoSend: false,
   stt: 'auto',
-  sttWords: 'Fortaleza, Ceará'
+  sttWords: 'Fortaleza, Ceará',
+  theme: 'auto',
+  fontScale: 1
 };
 
 let settings = Object.assign({}, DEFAULTS, LS.get('su_settings', {}));
@@ -63,6 +67,17 @@ if (!settings.v || settings.v < 2) {
   settings.v = 2;
   LS.set('su_settings', settings);
 }
+// Tema (automático, escuro, claro) e tamanho da letra
+function applyLook() {
+  const th = ['auto', 'dark', 'light'].includes(settings.theme) ? settings.theme : 'auto';
+  document.documentElement.dataset.theme = th;
+  const fs = Math.min(1.5, Math.max(0.85, Number(settings.fontScale) || 1));
+  document.documentElement.style.fontSize = (16 * fs) + 'px';
+  const light = th === 'light' || (th === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches);
+  const m = document.querySelector('meta[name="theme-color"]');
+  if (m) m.setAttribute('content', light ? '#f5f7fb' : '#0f1420');
+}
+applyLook();
 const GEMINI_LAST_RESORT = 'gemini-flash-lite-latest';
 let cards = LS.get('su_cards', []);
 let history = LS.get('su_history', []);
@@ -1508,8 +1523,8 @@ function editFormHTML(c) {
 
 function renderCards() {
   const el = $('#cardsBody');
-  const f = norm(cardFilter);
-  const list = cards.slice().sort((a, b) => b.created - a.created).filter((c) => !f || c.id === editId || norm(c.en).includes(f) || norm(c.pt).includes(f));
+  const f = fold(cardFilter).trim();
+  const list = cards.slice().sort((a, b) => b.created - a.created).filter((c) => !f || c.id === editId || fold(c.en).includes(f) || fold(c.pt).includes(f) || fold(c.note).includes(f));
   el.innerHTML = '<h2>Meus cartões</h2>' +
     '<input class="field" id="cardSearch" placeholder="Buscar..." value="' + esc(cardFilter) + '">' +
     '<details class="box"><summary>Adicionar cartão manualmente</summary>' +
@@ -1627,6 +1642,9 @@ function renderSettings() {
     fld('model_custom', 'Modelo', settings.models.custom) + '</details>' +
     '<p class="muted small">As chaves ficam só neste aparelho.</p>' +
     '<div class="row" style="margin-top:6px"><button class="btn" id="testBtn">Testar conexão</button><button class="btn small" id="resetModel">Modelos padrão</button></div>' +
+    '<h2>Aparência</h2>' +
+    '<label class="lbl">Tema</label><select class="field" id="theme">' + opt('auto', 'Automático (segue o celular)', settings.theme) + opt('dark', 'Escuro', settings.theme) + opt('light', 'Claro', settings.theme) + '</select>' +
+    '<label class="lbl">Tamanho da letra</label><select class="field" id="fontScale">' + [[0.9, 'Pequena'], [1, 'Normal'], [1.15, 'Grande'], [1.3, 'Muito grande']].map((o) => '<option value="' + o[0] + '"' + (Number(settings.fontScale) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>' +
     '<h2>Estudo</h2>' +
     '<label class="lbl">Seu nível de inglês</label><select class="field" id="level">' + ['A2', 'B1', 'B2', 'C1'].map((l) => '<option' + (settings.level === l ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
     sw('autoSave', 'Salvar cartões automaticamente', 'Correções, palavras novas e vocabulário viram flashcards sozinhos') +
@@ -1657,6 +1675,7 @@ function onSettingsEvent(e) {
     if (id === 'sttWords') { settings.sttWords = t.value; saveSettings(); return; }
     if (id === 'geminiBackup' || id === 'customUrl') { settings[id] = t.value.trim(); saveSettings(); return; }
     if (id === 'level' || id === 'stt') { settings[id] = t.value; saveSettings(); updateLangBtn(); return; }
+    if (id === 'theme' || id === 'fontScale') { settings[id] = id === 'fontScale' ? +t.value : t.value; saveSettings(); applyLook(); return; }
     if (id === 'voice') { settings.voiceURI = t.value; saveSettings(); return; }
     if (id === 'rate') { settings.rate = +t.value; $('#rateVal').textContent = (+t.value).toFixed(2); saveSettings(); return; }
     if (['autoSave', 'autoSpeak', 'autoSend', 'fallback'].includes(id)) { settings[id] = t.checked; saveSettings(); return; }
