@@ -526,19 +526,30 @@ function updateBadge() {
   b.hidden = n === 0;
 }
 
+const FIRST_STEPS = [1, 2, 4];     // primeira vez que acerta: Difícil, Bom, Fácil (dias)
+const EASY_STREAK_MIN = { 2: 7, 3: 14, 4: 30, 5: 60 };   // acertos Fácil seguidos garantem um intervalo mínimo
+const MAX_INTERVAL = 365;
+
 function schedule(c, g) {
   const now = Date.now();
-  let interval = c.interval || 0, ease = c.ease || 2.5, reps = c.reps || 0, lapses = c.lapses || 0;
+  let interval = c.interval || 0, ease = c.ease || 2.5, reps = c.reps || 0, lapses = c.lapses || 0, streak = c.streak || 0;
   if (g === 0) {
-    return { interval: 0, ease: Math.max(1.3, ease - 0.2), reps: 0, lapses: lapses + 1, due: now + 10 * 60000 };
+    return { interval: 0, ease: Math.max(1.3, ease - 0.2), reps: 0, lapses: lapses + 1, streak: 0, due: now + 10 * 60000 };
   }
-  if (g === 1) { interval = Math.max(1, Math.round((interval || 1) * 1.2)); ease = Math.max(1.3, ease - 0.15); }
-  else if (g === 2) { interval = reps === 0 ? 1 : reps === 1 ? 3 : Math.round(interval * ease); }
-  else { interval = reps === 0 ? 3 : Math.max(4, Math.round(interval * ease * 1.3)); ease += 0.15; }
-  interval = Math.max(1, interval);
-  return { interval, ease, reps: reps + 1, lapses, due: now + interval * DAY };
+  if (reps === 0 || interval < 1) {
+    interval = FIRST_STEPS[g - 1];
+  } else {
+    const hard = Math.max(interval + 1, Math.round(interval * 1.2));
+    const good = Math.max(hard + 1, Math.round(interval * ease));
+    const easy = Math.max(good + 2, Math.round(interval * ease * 1.3));
+    interval = g === 1 ? hard : g === 2 ? good : easy;
+  }
+  if (g === 1) ease = Math.max(1.3, ease - 0.15);
+  if (g === 3) { ease = Math.min(3.2, ease + 0.15); streak += 1; const m = EASY_STREAK_MIN[Math.min(streak, 5)]; if (m) interval = Math.max(interval, m); }
+  else streak = 0;
+  interval = Math.min(MAX_INTERVAL, Math.max(1, interval));
+  return { interval, ease, reps: reps + 1, lapses, streak, due: now + interval * DAY };
 }
-
 function fmtWait(c, g) {
   if (g === 0) return '10 min';
   const d = schedule(c, g).interval;
