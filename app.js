@@ -472,17 +472,22 @@ function toggleBrowserMic() {
 // depois que você toca para parar, então pausas para pensar não atrapalham.
 function sttMode() {
   const m = settings.stt || 'auto';
-  const canWhisper = !!(settings.keys.groq || '').trim() && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+  const canRecord = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+  const canWhisper = !!(settings.keys.groq || '').trim() && canRecord;
+  const canGemini = hasKey('gemini') && canRecord;
   if (m === 'browser') return 'browser';
-  if (m === 'auto') return canWhisper ? 'whisper' : 'browser';
+  if (m === 'auto') return canWhisper ? 'whisper' : canGemini ? 'gemini' : 'browser';
+  if (m === 'gemini') return canGemini ? 'gemini' : 'need-key';
   if (!canWhisper) return 'need-key';
   return m;
 }
+// Modos que gravam o áudio e transcrevem depois (Whisper do Groq ou Gemini)
+const isRecMode = (m) => m === 'whisper' || m === 'whisper-en' || m === 'gemini';
 
 function toggleMic() {
   if (hf) { setHF(false); return; }
   const mode = sttMode();
-  if (mode === 'need-key') { toast('Para usar o Whisper, cole a chave do Groq em Ajustes. Usando o microfone do navegador.'); return toggleBrowserMic(); }
+  if (mode === 'need-key') { toast('Falta a chave dessa opção de voz em Ajustes. Usando o microfone do navegador.'); return toggleBrowserMic(); }
   if (mode === 'browser') return toggleBrowserMic();
   return toggleRecorder(mode === 'whisper-en');
 }
@@ -512,6 +517,87 @@ async function toggleRecorder(forceEn) {
   recording = true; setMicUI();
 }
 
+/* ---------------- Transcrição com o Gemini (sem precisar do Groq) ---------------- */
+
+// Converte a gravação para WAV mono de 16 kHz: formato que o Gemini aceita com certeza e que fica pequeno.
+async function blobToWav(blob) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return blob;
+  const ctx = new AC();
+  try {
+    const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
+    const n = buf.length, ch = buf.numberOfChannels, mono = new Float32Array(n);
+    for (let c = 0; c < ch; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) mono[i] += d[i] / ch; }
+    const ratio = buf.sampleRate / 16000, outLen = Math.floor(n / ratio), pcm = new Int16Array(outLen);
+    for (let i = 0; i < outLen; i++) {   // média das amostras de cada janela (filtro simples contra chiado ao reduzir a taxa)
+      const a = Math.floor(i * ratio), b = Math.max(a + 1, Math.floor((i + 1) * ratio));
+      let sum = 0; for (let j = a; j < b && j < n; j++) sum += mono[j];
+      const v = Math.max(-1, Math.min(1, sum / (b - a)));
+      pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+    }
+    const wav = new DataView(new ArrayBuffer(44 + pcm.length * 2));
+    const str = (o, t) => { for (let i = 0; i < t.length; i++) wav.setUint8(o + i, t.charCodeAt(i)); };
+    str(0, 'RIFF'); wav.setUint32(4, 36 + pcm.length * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
+    wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 1, true); wav.setUint32(24, 16000, true);
+    wav.setUint32(28, 32000, true); wav.setUint16(32, 2, true); wav.setUint16(34, 16, true); str(36, 'data'); wav.setUint32(40, pcm.length * 2, true);
+    for (let i = 0; i < pcm.length; i++) wav.setInt16(44 + i * 2, pcm[i], true);
+    return new Blob([wav], { type: 'audio/wav' });
+  } catch (e) { return blob; }   // se não der para converter, manda o áudio original
+  finally { try { ctx.close(); } catch (e) { /* ignore */ } }
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result).split(',')[1] || '');
+    fr.onerror = () => reject(new Error('Não consegui ler o áudio'));
+    fr.readAsDataURL(blob);
+  });
+}
+
+async function geminiTranscribe(blob, plain) {
+  const key = (settings.keys.gemini || '').trim();
+  if (!key) throw new Error('NO_KEY');
+  const wav = await blobToWav(blob);
+  const mime = (wav.type || 'audio/webm').split(';')[0];
+  const data = await blobToBase64(wav);
+  const words = (settings.sttWords || '').trim();
+  const prompt = plain
+    ? 'Transcribe this audio exactly as spoken. The speaker is practicing English. Write only the English words you actually hear, even if they are mispronounced or ungrammatical. Do not correct, guess or improve anything, do not translate, and add nothing. If there is no speech, output exactly: [silence]'
+    : 'Transcribe this audio exactly as spoken. The speaker is a Brazilian learning English: they speak mostly English, but they sometimes say a Portuguese word or sentence. Keep English words in English and Portuguese words in Portuguese, with correct spelling and accents (never turn a Portuguese word into a similar English word). Do not correct grammar, do not translate, do not summarize, and add nothing. Keep hesitations out, but keep every real word.' + (words ? ' Names and words that may appear: ' + words + '.' : '') + ' If there is no speech, output exactly: [silence]';
+  const models = Array.from(new Set([settings.models.gemini, settings.geminiBackup, GEMINI_LAST_RESORT].map((m) => (m || '').trim()).filter(Boolean)));
+  let firstErr = null;
+  for (const model of models) {
+    for (let t = 0; t < 2; t++) {
+      try {
+        const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key);
+        const body = { contents: [{ role: 'user', parts: [{ text: prompt }, { inlineData: { mimeType: mime, data } }] }], generationConfig: { temperature: 0 } };
+        const r = await fetchT(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, 45000);
+        if (!r.ok) throw new Error('HTTP_' + r.status + ': ' + (await errText(r)));
+        const d = await r.json();
+        const cand = d.candidates && d.candidates[0];
+        if (!cand || !cand.content) throw new Error('BLOCKED');
+        let text = (cand.content.parts || []).map((x) => x.text || '').join('').trim().replace(/^["“]|["”]$/g, '').trim();
+        if (/^\[?\s*(silence|silêncio|no speech)\s*\]?\.?$/i.test(text)) text = '';
+        return text;
+      } catch (e) {
+        if (String(e && e.message) === 'CANCELLED') throw e;
+        if (!firstErr) firstErr = e;
+        if (t === 0 && retrySame(e)) { await sleep(1500); continue; }
+        break;
+      }
+    }
+  }
+  throw firstErr;
+}
+
+// Escolhe quem transcreve: Gemini ou Whisper (Groq), conforme o modo de voz ativo.
+function transcribeBlob(blob, opt) {
+  opt = opt || {};
+  if (sttMode() === 'gemini') return geminiTranscribe(blob, opt.plain);
+  return whisperText(blob, opt.forceEn, opt.plain);
+}
+
 async function whisperText(blob, forceEn, plain) {
   const fd = new FormData();
   const ext = /mp4/.test(blob.type) ? 'm4a' : /ogg/.test(blob.type) ? 'ogg' : 'webm';
@@ -533,7 +619,7 @@ async function whisperText(blob, forceEn, plain) {
 async function transcribeAudio(blob, forceEn) {
   transcribing = true; setMicUI();
   try {
-    const text = await whisperText(blob, forceEn);
+    const text = await transcribeBlob(blob, { forceEn });
     if (!text) { toast('Não entendi o áudio. Tente de novo.'); }
     else {
       const input = $('#input');
@@ -639,13 +725,13 @@ async function hfListen() {
   if (!hf || busy || recording || micWanted || transcribing) return;
   try { if (window.speechSynthesis && speechSynthesis.speaking) { setTimeout(hfListen, 500); return; } } catch (e) { /* ignore */ }   // espera a voz terminar, para o microfone não ouvir o próprio app
   const mode = sttMode();
-  if (mode === 'whisper' || mode === 'whisper-en') {
+  if (isRecMode(mode)) {
     const res = await recordOnce({ vad: true });
     if (!hf) return;
     let text = '';
     if (res.blob) {
       transcribing = true; setMicUI();
-      try { text = await whisperText(res.blob, mode === 'whisper-en'); }
+      try { text = await transcribeBlob(res.blob, { forceEn: mode === 'whisper-en' }); }
       catch (e) { toast(friendlyError(e)); setHF(false); transcribing = false; setMicUI(); return; }
       transcribing = false; setMicUI();
     }
@@ -700,7 +786,7 @@ function renderShadow() {
   let h = '<div class="sheetbox"><div class="row"><b class="grow">Repetir em voz alta</b><button class="btn small" data-sh="close">Fechar</button></div>' +
     '<div class="big" style="margin:12px 0">' + esc(sh.text) + '</div>' +
     '<div class="row"><button class="btn small" data-sh="hear">Ouvir</button><button class="btn small" data-sh="slow">Devagar</button></div>';
-  if (sh.state === 'idle' && !sh.heard) h += '<p class="muted small">Ouça, toque em Falar e repita a frase.' + (sttMode() === 'whisper' || sttMode() === 'whisper-en' ? ' Quando você parar de falar, eu paro de gravar.' : '') + '</p>';
+  if (sh.state === 'idle' && !sh.heard) h += '<p class="muted small">Ouça, toque em Falar e repita a frase.' + (isRecMode(sttMode()) ? ' Quando você parar de falar, eu paro de gravar.' : '') + '</p>';
   if (sh.state === 'listening') h += '<p class="muted">Ouvindo... fale a frase.</p>';
   if (sh.state === 'thinking') h += '<p class="muted">Conferindo...</p>';
   if (sh.heard) {
@@ -741,10 +827,10 @@ async function shadowListen() {
   let text = '';
   try {
     const mode = sttMode();
-    if (mode === 'whisper' || mode === 'whisper-en') {
+    if (isRecMode(mode)) {
       const res = await recordOnce({ vad: true });
       if ($('#shadow').hidden) return;
-      if (res.blob) { shadow.state = 'thinking'; renderShadow(); text = await whisperText(res.blob, true, true); }
+      if (res.blob) { shadow.state = 'thinking'; renderShadow(); text = await transcribeBlob(res.blob, { forceEn: true, plain: true }); }
     } else text = await browserOnce();
   } catch (e) { toast(friendlyError(e)); }
   if ($('#shadow').hidden) return;
@@ -1548,8 +1634,8 @@ function renderSettings() {
     sw('autoSend', 'Enviar ao terminar de falar', 'Se estiver desligado, você confere o texto e toca em enviar') +
     '<h2>Voz</h2>' +
     '<label class="lbl">Reconhecimento da sua fala</label><select class="field" id="stt">' +
-    opt('auto', 'Automático (Whisper se tiver chave do Groq)', settings.stt) + opt('whisper', 'Whisper, detecta o idioma (aceita palavras em português)', settings.stt) + opt('whisper-en', 'Whisper, só inglês', settings.stt) + opt('browser', 'Microfone do navegador', settings.stt) + '</select>' +
-    '<p class="muted small">Com o Whisper, você toca no microfone, fala o quanto quiser (pode pausar para pensar) e toca de novo para transcrever. Ele entende inglês e português na mesma frase. O microfone do navegador entende um idioma por vez: use o botão EN/PT ao lado do microfone para trocar.</p>' +
+    opt('auto', 'Automático (Whisper se tiver chave do Groq, senão Gemini)', settings.stt) + opt('gemini', 'Gemini, entende inglês e português (usa a chave do Gemini)', settings.stt) + opt('whisper', 'Whisper, detecta o idioma (aceita palavras em português)', settings.stt) + opt('whisper-en', 'Whisper, só inglês', settings.stt) + opt('browser', 'Microfone do navegador', settings.stt) + '</select>' +
+    '<p class="muted small">Com o Gemini ou o Whisper, você toca no microfone, fala o quanto quiser (pode pausar para pensar) e toca de novo para transcrever. Os dois entendem inglês e português na mesma frase. O microfone do navegador entende um idioma por vez: use o botão EN/PT ao lado do microfone para trocar.</p>' +
     fld('sttWords', 'Nomes e palavras que o microfone costuma errar (separe por vírgula)', settings.sttWords, 'Fortaleza, Ceará') +
     '<label class="lbl">Voz que lê o inglês</label><select class="field" id="voice"><option value="">Automática</option>' + voices.map((v) => '<option value="' + esc(v.voiceURI) + '"' + (settings.voiceURI === v.voiceURI ? ' selected' : '') + '>' + esc(v.name + ' (' + v.lang + ')') + '</option>').join('') + '</select>' +
     '<label class="lbl">Velocidade: <span id="rateVal">' + Number(settings.rate).toFixed(2) + '</span></label><input type="range" id="rate" min="0.5" max="1.2" step="0.05" value="' + settings.rate + '" style="width:100%">' +
