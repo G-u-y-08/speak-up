@@ -1346,8 +1346,9 @@ function errorsPanelHTML() {
   const keys = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a]);
   const max = cnt[keys[0]];
   h += keys.map((k) => '<div class="erow"><div class="grow"><div class="small">' + esc(ERROR_TYPES[k]) + ' <span class="muted">(' + cnt[k] + ')</span></div><div class="bar"><i style="width:' + Math.round(cnt[k] / max * 100) + '%"></i></div></div>' +
-    '<button class="btn small" data-errq="' + k + '">Treinar</button></div>').join('');
-  return h + '<div class="row" style="margin-top:10px"><button class="btn grow" data-errq="all">Treinar todos os meus erros</button></div>' +
+    '<div class="row" style="flex-wrap:nowrap"><button class="btn small" data-errq="' + k + '">Meus erros</button><button class="btn small" data-errai="' + k + '">Frases novas</button></div></div>').join('');
+  return h + '<div class="row" style="margin-top:10px"><button class="btn grow" data-errq="all">Treinar todos os meus erros</button><button class="btn grow" data-errai="all">Frases novas da IA</button></div>' +
+    '<p class="muted small">Meus erros: você corrige as frases que errou de verdade. Frases novas: a IA cria exemplos diferentes do mesmo tipo de erro.</p>' +
     '<p class="muted small">' + errorsLog.length + ' erros registrados nas suas conversas.</p>';
 }
 
@@ -1370,27 +1371,42 @@ function startLocalQuiz() {
   renderQuiz();
 }
 
-async function startAIQuiz() {
+const AI_QUIZ_SYSTEM = () => 'You create English practice quizzes for a Brazilian Portuguese speaker (level ' + settings.level + '). Respond with ONLY a JSON object: {"questions":[{"sentence":"an English sentence with exactly one blank written as ____","options":["A","B","C","D"],"answer":0,"explain_pt":"explicação curta em português do Brasil"}]}. "answer" is the 0-based index of the correct option. Exactly one option must be correct; wrong options must be plausible (same word type, tempting mistakes).';
+
+// Pede perguntas de lacuna à IA e abre o quiz. Serve para o quiz geral e para o treino por tipo de erro.
+async function runAIQuiz(user, title) {
   if (qz.loading) return;
-  if (cards.length < 3) { toast('Salve alguns cartões primeiro'); return; }
   qz.loading = true; renderQuiz();
   try {
-    const sample = shuffle(cards).slice(0, 14).map((c) => '- ' + c.en).join('\n');
-    const sys = 'You create English practice quizzes for a Brazilian Portuguese speaker (level ' + settings.level + '). Respond with ONLY a JSON object: {"questions":[{"sentence":"an English sentence with exactly one blank written as ____","options":["A","B","C","D"],"answer":0,"explain_pt":"explicação curta em português do Brasil"}]}. "answer" is the 0-based index of the correct option. Exactly one option must be correct; wrong options must be plausible (same word type, tempting mistakes).';
-    const user = 'Here are phrases the learner is studying:\n' + sample + '\n\nCreate 6 fill-in-the-blank questions that reuse these words, phrases and the grammar they show (tenses, prepositions, collocations), in new sentences about everyday life.';
-    const raw = await callAI(sys, [{ role: 'user', content: user }]);
+    const raw = await callAI(AI_QUIZ_SYSTEM(), [{ role: 'user', content: user }]);
     const qs = (raw.questions || []).filter((q) => q && q.sentence && Array.isArray(q.options) && q.options.length >= 3 && Number.isInteger(q.answer) && q.options[q.answer] != null);
     if (!qs.length) throw new Error('BAD_JSON');
     const items = qs.slice(0, 8).map((q) => {
       const right = String(q.options[q.answer]);
       return { kind: 'mc', prompt: 'Complete a frase:', q: String(q.sentence), options: shuffle(Array.from(new Set(q.options.map(String)))), answer: right, explain: String(q.explain_pt || ''), speakAnswer: String(q.sentence).replace('____', right) };
     });
-    qz = { items, i: 0, score: 0, missed: [], answered: false, loading: false, title: 'Quiz com IA' };
+    qz = { items, i: 0, score: 0, missed: [], answered: false, loading: false, title };
   } catch (e) {
     qz.loading = false;
     toast(friendlyError(e));
   }
   renderQuiz();
+}
+
+function startAIQuiz() {
+  if (cards.length < 3) { toast('Salve alguns cartões primeiro'); return; }
+  const sample = shuffle(cards).slice(0, 14).map((c) => '- ' + c.en).join('\n');
+  return runAIQuiz('Here are phrases the learner is studying:\n' + sample + '\n\nCreate 6 fill-in-the-blank questions that reuse these words, phrases and the grammar they show (tenses, prepositions, collocations), in new sentences about everyday life.', 'Quiz com IA');
+}
+
+// Frases novas, criadas pela IA, treinando o tipo de erro que você mais comete.
+function startAIErrorQuiz(type) {
+  const seen = new Set();
+  const ex = errorsLog.slice().reverse().filter((e) => (type === 'all' || errType(e.type) === type) && e.original && e.corrected).filter((e) => { const k = norm(e.corrected); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 6);
+  if (!ex.length) { toast('Ainda não há erros desse tipo'); return; }
+  const what = type === 'all' ? 'a mix of the mistakes below' : 'this kind of mistake: ' + ERROR_TYPES[type];
+  const lines = ex.map((e) => '- wrong: "' + e.original + '" / right: "' + e.corrected + '"' + (e.why ? ' (' + e.why + ')' : '')).join('\n');
+  return runAIQuiz('The learner keeps making ' + what + '.\nExamples of their real mistakes:\n' + lines + '\n\nCreate 6 NEW fill-in-the-blank questions that practice exactly these grammar points, in different everyday situations (include a couple about studying or working in medicine). Use different sentences from the examples. The wrong options must be the tempting mistakes this learner makes. In explain_pt, state the rule in one short sentence.', type === 'all' ? 'Mais prática dos seus erros' : 'Mais prática: ' + ERROR_TYPES[type]);
 }
 
 function renderQuiz() {
@@ -1493,6 +1509,8 @@ function onQuizClick(e) {
   if (act) { if (act.dataset.act === 'speak') speak(act.dataset.text); return; }
   const eq = t.closest('[data-errq]');
   if (eq) return startErrorQuiz(eq.dataset.errq);
+  const ea = t.closest('[data-errai]');
+  if (ea) return startAIErrorQuiz(ea.dataset.errai);
   if (t.closest('#qLocal')) return startLocalQuiz();
   if (t.closest('#qAI')) return startAIQuiz();
   if (t.closest('#qExit')) { qz = { items: [], i: 0, score: 0, missed: [], answered: false, loading: false, title: '' }; renderQuiz(); return; }
