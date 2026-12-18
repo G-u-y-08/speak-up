@@ -156,3 +156,21 @@ details.box summary{cursor:pointer}
 .pt .lab{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.7px;margin-right:4px}
 .item.edit{display:block}
 .item.edit textarea.field{resize:vertical;min-height:44px}
+
+/* cenários, mãos livres, repetir, erros */
+.top{align-items:center}
+.top .grow{flex:1}
+.top .btn.small{padding:6px 10px;font-size:12px}
+#hfBtn.on{background:var(--good);border-color:var(--good);color:#06210f}
+@media (max-width:420px){.top .sub{display:none}}
+.scs{display:flex;flex-direction:column;gap:8px;margin:14px 0;text-align:left}
+.sc{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:10px 12px;color:var(--text);text-align:left;display:flex;flex-direction:column;gap:2px;font:inherit}
+.sc span{color:var(--muted);font-size:12px}
+.sc.active{border-color:var(--accent,#7aa2ff);box-shadow:0 0 0 1px var(--accent,#7aa2ff) inset}
+.erow{display:flex;gap:10px;align-items:center;margin:8px 0}
+.bar{height:8px;border-radius:6px;background:var(--surface2);margin-top:4px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent,#7aa2ff);border-radius:6px}
+.sheet{position:fixed;left:0;right:0;bottom:0;z-index:20;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;height:100%}
+.sheet[hidden]{display:none}
+.sheetbox{background:var(--surface);border-top:1px solid var(--border);border-radius:18px 18px 0 0;padding:16px;width:100%;max-height:80%;overflow:auto}
+.stats .stat b{font-size:20px}

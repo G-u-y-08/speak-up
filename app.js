@@ -66,6 +66,11 @@ if (!settings.v || settings.v < 2) {
 const GEMINI_LAST_RESORT = 'gemini-flash-lite-latest';
 let cards = LS.get('su_cards', []);
 let history = LS.get('su_history', []);
+let errorsLog = LS.get('su_errors', []);
+let stats = LS.get('su_stats', { days: [], lastBackup: 0, since: Date.now() });
+let scenarioKey = LS.get('su_scenario', 'free');
+const saveErrors = () => LS.set('su_errors', errorsLog.slice(-300));
+const saveStats = () => LS.set('su_stats', stats);
 let busy = false;
 let currentTab = 'chat';
 let lastUsed = '', lastModel = '';
@@ -112,6 +117,44 @@ const LEVEL_HINT = {
   C1: 'C1 (advanced): rich, natural, native-like English.'
 };
 
+const SCENARIOS = {
+  free: { label: 'Conversa livre', desc: 'Falar sobre o seu dia.', system: '',
+    opener: '(The learner just opened the app. Greet them in one short sentence and ask how their day is going. Leave corrections empty and natural empty.)' },
+  anamnese: { label: 'Anamnese (médico e paciente)', desc: 'Você é o médico e a IA é o paciente.',
+    system: 'ROLE-PLAY: you play a patient with a plausible, common condition that you choose yourself and NEVER name. The learner is the doctor taking a medical history in English. In "reply" stay fully in character as the patient: short, natural answers, giving information only when asked, like a real patient (lay words, not medical jargon). Still correct the learner\'s English as usual, and prefer clinical vocabulary and history-taking phrases ("How long have you had...", "Does it radiate...") in vocab. Keep "reply" to 1 to 3 short sentences; you do not need to end it with a question.',
+    opener: '(Start the role-play now. You are the patient who just walked into the doctor\'s office. Say a short greeting and state your main complaint in lay words, in character. Leave corrections empty and natural empty.)' },
+  caso: { label: 'Apresentar caso clínico', desc: 'Você apresenta um caso e o preceptor pergunta.',
+    system: 'ROLE-PLAY: you are an attending physician on morning rounds. The learner is a medical student presenting a clinical case in English (identification, chief complaint, history, exam, assessment, plan). In "reply" react as the attending: one brief comment and ONE clinical question (differential, next test, treatment). Still correct the learner\'s English as usual, and put presentation phrases and medical terms in vocab.',
+    opener: '(Start the role-play now. You are the attending on rounds. Greet the student in one short sentence and ask them to present their patient. Leave corrections empty and natural empty.)' },
+  explicar: { label: 'Explicar para o paciente', desc: 'Explicar diagnóstico e exames em linguagem simples.',
+    system: 'ROLE-PLAY: you are a patient with no medical training. The learner is a doctor explaining a diagnosis, an exam or a treatment in English. In "reply" react as the patient: say what you did not understand or ask a worried, simple question. Still correct the learner\'s English as usual, and in vocab give plain-language ways to say medical things.',
+    opener: '(Start the role-play now. You are a patient waiting for test results. Greet the doctor in one short sentence and ask what the results mean, in lay words. Leave corrections empty and natural empty.)' },
+  residencia: { label: 'Entrevista de residência', desc: 'Entrevista formal, a IA é o entrevistador.',
+    system: 'ROLE-PLAY: you are the program director interviewing the learner for a medical residency position. In "reply" act as the interviewer: a brief reaction and ONE typical interview question (motivation, strengths, a difficult situation, why this specialty). Still correct the learner\'s English as usual, and put formal interview phrases in vocab.',
+    opener: '(Start the role-play now. You are the interviewer. Welcome the candidate in one short sentence and ask the first question, for example to introduce themselves. Leave corrections empty and natural empty.)' },
+  viagem: { label: 'Viagem (aeroporto, hotel, restaurante)', desc: 'Situações do dia a dia fora do país.',
+    system: 'ROLE-PLAY: you play staff in everyday travel situations (airport check-in, hotel front desk, restaurant, taxi). Start in one situation and move to another after a few turns. In "reply" speak as the staff member, naturally and briefly. Still correct the learner\'s English as usual, and put useful travel phrases in vocab.',
+    opener: '(Start the role-play now. You are an airport check-in agent. Greet the traveler in one short sentence and ask for their passport and destination. Leave corrections empty and natural empty.)' }
+};
+const currentScenario = () => SCENARIOS[scenarioKey] || SCENARIOS.free;
+
+const ERROR_TYPES = { tense: 'Tempo verbal', preposition: 'Preposição', article: 'Artigo', word_choice: 'Escolha de palavra', word_order: 'Ordem das palavras', agreement: 'Concordância', plural: 'Plural e contáveis', other: 'Outros' };
+const errType = (t) => (ERROR_TYPES[t] ? t : 'other');
+
+const dayKey = (d) => { const x = d || new Date(); return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); };
+function markStudied() {
+  const k = dayKey();
+  if (!stats.days.includes(k)) { stats.days.push(k); stats.days = stats.days.slice(-400); saveStats(); }
+}
+function streakDays() {
+  const set = new Set(stats.days);
+  const d = new Date();
+  if (!set.has(dayKey(d))) d.setDate(d.getDate() - 1);   // ainda dá tempo de estudar hoje
+  let n = 0;
+  while (set.has(dayKey(d))) { n++; d.setDate(d.getDate() - 1); }
+  return n;
+}
+
 function tutorSystem() {
   return [
     'You are a warm, encouraging English conversation tutor for a Brazilian Portuguese speaker.',
@@ -119,12 +162,13 @@ function tutorSystem() {
     'The learner talks about their day and life. Keep the conversation going naturally.',
     'The learner message may come from speech recognition, so ignore capitalization and punctuation problems. Only correct real language mistakes: wrong tense, wrong preposition, wrong word, unnatural phrasing, missing articles.',
     'The learner may drop a Portuguese word or phrase into the message when they do not know the English word (for example: "I opened the janela", or "I do not know how to say this word in English, janela"). Treat that as a vocabulary gap: use the context to find the English word that fits, list it in "gaps", and use it in the corrected and natural texts. If the Portuguese word was used as a stand-in inside a sentence, replace it in place with the English word. If the learner asked how to say it, keep their sentence in "corrected_full" and teach the word in your reply.',
+    (currentScenario().system ? currentScenario().system : ''),
     'Respond with ONLY a JSON object, no markdown, with exactly these keys:',
     '{',
     ' "corrected_full": "the learner\'s COMPLETE message with only the mistakes fixed, keeping their own words, order and meaning. Never summarize, shorten or skip anything (empty string only if the message was just a greeting)",',
     ' "natural": "the COMPLETE message rewritten the way a native speaker would naturally say it. Keep every idea and every sentence, in the same order. Never summarize or shorten it: if the learner said 5 sentences, write 5 sentences (empty string only if the message was just a greeting)",',
     ' "natural_pt": "tradução completa em português do Brasil da versão natural",',
-    ' "corrections": [ { "original": "the learner\'s wrong sentence, as they said it", "corrected": "that same sentence fixed", "corrected_pt": "tradução da frase corrigida para português do Brasil", "why": "explicação curta em português do Brasil (1 frase) do que estava errado" } ],',
+    ' "corrections": [ { "original": "the learner\'s wrong sentence, as they said it", "corrected": "that same sentence fixed", "corrected_pt": "tradução da frase corrigida para português do Brasil", "why": "explicação curta em português do Brasil (1 frase) do que estava errado", "type": "one of: tense, preposition, article, word_choice, word_order, agreement, plural, other" } ],',
     ' "gaps": [ { "pt": "the Portuguese word or phrase the learner used", "en": "the English word or phrase that fits the context", "example": "one short English example sentence", "example_pt": "tradução do exemplo" } ],',
     ' "reply": "your reply in English, 1 to 3 short sentences, reacting to what they said and ending with ONE follow-up question",',
     ' "reply_pt": "tradução em português do Brasil da sua resposta",',
@@ -294,7 +338,7 @@ function normalizeTutor(o) {
   const s = (x) => (x == null ? '' : String(x));
   return {
     corrected_full: s(o.corrected_full),
-    corrections: Array.isArray(o.corrections) ? o.corrections.filter((c) => c && c.corrected).slice(0, 4).map((c) => ({ original: s(c.original), corrected: s(c.corrected), corrected_pt: s(c.corrected_pt), why: s(c.why) })) : [],
+    corrections: Array.isArray(o.corrections) ? o.corrections.filter((c) => c && c.corrected).slice(0, 4).map((c) => ({ original: s(c.original), corrected: s(c.corrected), corrected_pt: s(c.corrected_pt), why: s(c.why), type: errType(s(c.type)) })) : [],
     gaps: Array.isArray(o.gaps) ? o.gaps.filter((g) => g && g.pt && g.en).slice(0, 4).map((g) => ({ pt: s(g.pt), en: s(g.en), example: s(g.example), example_pt: s(g.example_pt) })) : [],
     natural: s(o.natural), natural_pt: s(o.natural_pt),
     reply: s(o.reply), reply_pt: s(o.reply_pt),
@@ -324,8 +368,10 @@ function pickVoice() {
   const vs = getVoices();
   return vs.find((v) => v.voiceURI === settings.voiceURI) || vs.find((v) => /en[-_]US/i.test(v.lang)) || vs[0] || null;
 }
-function speak(text, rate) {
-  if (!('speechSynthesis' in window)) { toast('Este navegador não lê em voz alta'); return; }
+function speak(text, rate, onend) {
+  let done = false;
+  const fin = () => { if (done) return; done = true; if (onend) onend(); };
+  if (!('speechSynthesis' in window)) { toast('Este navegador não lê em voz alta'); fin(); return; }
   try {
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
@@ -333,8 +379,9 @@ function speak(text, rate) {
     u.lang = v ? v.lang : 'en-US';
     if (v) u.voice = v;
     u.rate = rate || settings.rate || 0.9;
+    if (onend) { u.onend = fin; u.onerror = fin; setTimeout(fin, Math.min(60000, 4000 + String(text).length * 120)); }   // garantia se o navegador não avisar o fim
     speechSynthesis.speak(u);
-  } catch (e) { /* ignore */ }
+  } catch (e) { fin(); }
 }
 
 function updateLangBtn() {
@@ -388,6 +435,7 @@ function startRec() {
     for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
     input.value = (micBase ? micBase + ' ' : '') + t.trim();
     autosize();
+    if (hf) { clearTimeout(hfTimer); hfTimer = setTimeout(hfSend, 2500); }
   };
   rec.onerror = (e) => {
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { micWanted = false; toast('Permita o microfone para este site (cadeado na barra do Chrome)'); }
@@ -431,6 +479,7 @@ function sttMode() {
 }
 
 function toggleMic() {
+  if (hf) { setHF(false); return; }
   const mode = sttMode();
   if (mode === 'need-key') { toast('Para usar o Whisper, cole a chave do Groq em Ajustes. Usando o microfone do navegador.'); return toggleBrowserMic(); }
   if (mode === 'browser') return toggleBrowserMic();
@@ -462,23 +511,28 @@ async function toggleRecorder(forceEn) {
   recording = true; setMicUI();
 }
 
+async function whisperText(blob, forceEn, plain) {
+  const fd = new FormData();
+  const ext = /mp4/.test(blob.type) ? 'm4a' : /ogg/.test(blob.type) ? 'ogg' : 'webm';
+  fd.append('file', blob, 'audio.' + ext);
+  fd.append('model', 'whisper-large-v3-turbo');
+  fd.append('response_format', 'json');
+  fd.append('temperature', '0');
+  if (forceEn) fd.append('language', 'en');
+  const words = (settings.sttWords || '').trim();
+  if (!plain) fd.append('prompt', 'Conversation in English with some Portuguese words. I am practicing English, mas às vezes falo uma palavra em português, como janela.' + (words ? ' Names and words: ' + words + '.' : ''));
+  const r = await fetchT('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: 'Bearer ' + (settings.keys.groq || '').trim() }, body: fd }, 60000);
+  if (!r.ok) throw new Error('HTTP_' + r.status + ': ' + (await errText(r)));
+  const d = await r.json();
+  let text = String(d.text || '').trim();
+  if (/English practice conversation|Conversation in English with some Portuguese/i.test(text)) text = '';   // o Whisper às vezes devolve o prompt quando só ouve silêncio
+  return text;
+}
+
 async function transcribeAudio(blob, forceEn) {
   transcribing = true; setMicUI();
   try {
-    const fd = new FormData();
-    const ext = /mp4/.test(blob.type) ? 'm4a' : /ogg/.test(blob.type) ? 'ogg' : 'webm';
-    fd.append('file', blob, 'audio.' + ext);
-    fd.append('model', 'whisper-large-v3-turbo');
-    fd.append('response_format', 'json');
-    fd.append('temperature', '0');
-    if (forceEn) fd.append('language', 'en');
-    const words = (settings.sttWords || '').trim();
-    fd.append('prompt', 'Conversation in English with some Portuguese words. I am practicing English, mas às vezes falo uma palavra em português, como janela.' + (words ? ' Names and words: ' + words + '.' : ''));
-    const r = await fetchT('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: 'Bearer ' + (settings.keys.groq || '').trim() }, body: fd }, 60000);
-    if (!r.ok) throw new Error('HTTP_' + r.status + ': ' + (await errText(r)));
-    const d = await r.json();
-    let text = String(d.text || '').trim();
-    if (/English practice conversation|Conversation in English with some Portuguese/i.test(text)) text = '';   // o Whisper às vezes devolve o prompt quando só ouve silêncio
+    const text = await whisperText(blob, forceEn);
     if (!text) { toast('Não entendi o áudio. Tente de novo.'); }
     else {
       const input = $('#input');
@@ -488,6 +542,222 @@ async function transcribeAudio(blob, forceEn) {
     }
   } catch (e) { toast(friendlyError(e)); }
   finally { transcribing = false; setMicUI(); }
+}
+
+/* ---------------- Gravar uma vez (mãos livres e repetir em voz alta) ---------------- */
+
+// Grava até você tocar em parar ou, com vad, até ficar em silêncio depois de você falar.
+async function recordOnce(opt) {
+  opt = opt || {};
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch (e) { toast('Permita o microfone para este site (cadeado na barra do Chrome)'); return { blob: null, reason: 'denied' }; }
+  const types = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+  const mime = types.find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
+  const chunks = [];
+  const r = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+  recorder = r;
+  let timer = null, ctx = null;
+  return new Promise((resolve) => {
+    const stopRec = () => { try { if (r.state !== 'inactive') r.stop(); } catch (e) { /* ignore */ } };
+    r.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    r.onstop = () => {
+      clearInterval(timer); clearTimeout(timer);
+      try { if (ctx) ctx.close(); } catch (e) { /* ignore */ }
+      stream.getTracks().forEach((t) => t.stop());
+      recording = false; setMicUI();
+      if (r.discard) return resolve({ blob: null, reason: 'discard' });
+      const blob = new Blob(chunks, { type: r.mimeType || mime || 'audio/webm' });
+      resolve(blob.size < 1500 ? { blob: null, reason: 'short' } : { blob });
+    };
+    r.start();
+    recording = true; setMicUI();
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (opt.vad && AC) {
+      try {
+        ctx = new AC();
+        const an = ctx.createAnalyser(); an.fftSize = 1024;
+        ctx.createMediaStreamSource(stream).connect(an);
+        const buf = new Uint8Array(an.fftSize);
+        const t0 = Date.now(), noise = [];
+        let thr = 0.03, started = false, last = 0;
+        timer = setInterval(() => {
+          an.getByteTimeDomainData(buf);
+          let sum = 0;
+          for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
+          const rms = Math.sqrt(sum / buf.length), now = Date.now();
+          if (now - t0 < 700) { noise.push(rms); thr = Math.min(0.05, Math.max(0.025, (noise.reduce((a, b) => a + b, 0) / noise.length) * 3)); return; }   // teto: se você já começou a falar, o limite não sobe demais
+          if (rms > thr) { started = true; last = now; }
+          if (started && now - last > 2200) stopRec();                       // parou de falar
+          else if (!started && now - t0 > 15000) { r.discard = true; stopRec(); }   // ninguém falou
+          else if (now - t0 > 90000) stopRec();
+        }, 100);
+      } catch (e) { timer = setTimeout(stopRec, 20000); }
+    } else if (opt.vad) timer = setTimeout(stopRec, 20000);
+  });
+}
+
+function browserOnce() {
+  return new Promise((resolve) => {
+    if (!SR) { toast('Sem reconhecimento de voz aqui. Use o Chrome no Android.'); return resolve(''); }
+    const r = new SR();
+    shadowRec = r;
+    r.lang = 'en-US'; r.interimResults = false; r.continuous = false; r.maxAlternatives = 1;
+    let out = '';
+    r.onresult = (e) => { out = Array.from(e.results).map((x) => x[0].transcript).join(' ').trim(); };
+    r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('Permita o microfone para este site (cadeado na barra do Chrome)'); };
+    r.onend = () => { shadowRec = null; resolve(out); };
+    try { r.start(); } catch (e) { resolve(''); }
+  });
+}
+
+/* ---------------- Mãos livres ---------------- */
+
+let hf = false, hfTimer = null, hfMiss = 0, hfWake = null;
+
+function setHF(on) {
+  hf = !!on; hfMiss = 0; clearTimeout(hfTimer);
+  const b = $('#hfBtn');
+  if (b) { b.classList.toggle('on', hf); b.textContent = hf ? 'Mãos livres: ligado' : 'Mãos livres'; }
+  if (hf) {
+    if (shadow.state === 'listening') closeShadow();
+    try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { hfWake = l; if (!hf) l.release(); }).catch(() => {}); } catch (e) { /* ignore */ }
+    toast('Mãos livres ligado. Fale; quando você parar, eu respondo e depois te escuto de novo.');
+    if (!busy) hfListen();
+  } else {
+    micWanted = false;
+    if (rec) { try { rec.abort(); } catch (e) { /* ignore */ } }
+    if (recording && recorder) { recorder.discard = true; try { recorder.stop(); } catch (e) { /* ignore */ } }
+    try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+    if (hfWake) { try { hfWake.release(); } catch (e) { /* ignore */ } hfWake = null; }
+    setMicUI();
+  }
+}
+
+async function hfListen() {
+  if (!hf || busy || recording || micWanted || transcribing) return;
+  const mode = sttMode();
+  if (mode === 'whisper' || mode === 'whisper-en') {
+    const res = await recordOnce({ vad: true });
+    if (!hf) return;
+    let text = '';
+    if (res.blob) {
+      transcribing = true; setMicUI();
+      try { text = await whisperText(res.blob, mode === 'whisper-en'); }
+      catch (e) { toast(friendlyError(e)); setHF(false); transcribing = false; setMicUI(); return; }
+      transcribing = false; setMicUI();
+    }
+    if (!hf) return;
+    if (!text) {
+      if (res.reason === 'denied') { setHF(false); return; }
+      if (++hfMiss >= 3) { toast('Mãos livres desligado: não ouvi nada.'); setHF(false); return; }
+      return hfListen();
+    }
+    hfMiss = 0;
+    $('#input').value = text; autosize();
+    sendFromInput();
+  } else {
+    if (!SR) { toast('Sem reconhecimento de voz aqui. Use o Chrome no Android.'); setHF(false); return; }
+    micWanted = true; micRestarts = [];
+    setMicUI();
+    startRec();
+    clearTimeout(hfTimer);
+    hfTimer = setTimeout(hfCheckIdle, 20000);
+  }
+}
+
+function hfSend() {
+  if (!hf) return;
+  if ($('#input').value.trim()) sendFromInput();
+}
+
+function hfCheckIdle() {
+  if (!hf || busy) return;
+  if (!$('#input').value.trim()) {
+    if (++hfMiss >= 3) { toast('Mãos livres desligado: não ouvi nada.'); setHF(false); }
+    else hfTimer = setTimeout(hfCheckIdle, 20000);
+  }
+}
+
+/* ---------------- Repetir em voz alta ---------------- */
+
+let shadow = { text: '', state: 'idle', heard: '', msg: '' }, shadowRec = null;
+
+function scoreShadow(target, heard) {
+  const words = String(target).split(/\s+/).filter((w) => wordKey(w));
+  const df = diffHTML(target, heard);
+  const missing = (df.a.match(/class="dr"/g) || []).length;
+  return { pct: words.length ? Math.max(0, Math.round((1 - missing / words.length) * 100)) : 0, df };
+}
+
+function renderShadow() {
+  const el = $('#shadow');
+  if (!el) return;
+  const sh = shadow;
+  let h = '<div class="sheetbox"><div class="row"><b class="grow">Repetir em voz alta</b><button class="btn small" data-sh="close">Fechar</button></div>' +
+    '<div class="big" style="margin:12px 0">' + esc(sh.text) + '</div>' +
+    '<div class="row"><button class="btn small" data-sh="hear">Ouvir</button><button class="btn small" data-sh="slow">Devagar</button></div>';
+  if (sh.state === 'idle' && !sh.heard) h += '<p class="muted small">Ouça, toque em Falar e repita a frase.' + (sttMode() === 'whisper' || sttMode() === 'whisper-en' ? ' Quando você parar de falar, eu paro de gravar.' : '') + '</p>';
+  if (sh.state === 'listening') h += '<p class="muted">Ouvindo... fale a frase.</p>';
+  if (sh.state === 'thinking') h += '<p class="muted">Conferindo...</p>';
+  if (sh.heard) {
+    const sc = scoreShadow(sh.text, sh.heard);
+    h += '<div class="cmp"><span class="lab">Frase certa</span> ' + sc.df.a + '<br><span class="lab">Eu entendi</span> ' + sc.df.b.replace(/class="dg"/g, 'class="dr"') + '</div>' +
+      '<div class="box" style="margin-top:10px"><b>' + sc.pct + '%</b> ' + (sc.pct >= 90 ? 'Ótimo, deu para entender tudo.' : sc.pct >= 60 ? 'Quase. Veja as palavras em vermelho e tente de novo.' : 'Tente de novo, mais devagar. Ouça a frase antes.') + '</div>';
+  }
+  if (sh.msg) h += '<p class="muted small">' + esc(sh.msg) + '</p>';
+  h += '<div class="row" style="margin-top:12px"><button class="btn primary grow" data-sh="listen">' + (sh.state === 'listening' ? 'Parar' : sh.heard ? 'Falar de novo' : 'Falar') + '</button></div>' +
+    '<p class="muted small">Isso mostra se a frase foi entendida, não avalia o sotaque.</p></div>';
+  el.innerHTML = h;
+}
+
+function openShadow(text) {
+  if (hf) setHF(false);
+  shadow = { text: String(text || ''), state: 'idle', heard: '', msg: '' };
+  const el = $('#shadow'); el.hidden = false;
+  renderShadow();
+  speak(shadow.text);
+}
+
+function closeShadow() {
+  if (shadowRec) { try { shadowRec.abort(); } catch (e) { /* ignore */ } }
+  if (recording && recorder) { recorder.discard = true; try { recorder.stop(); } catch (e) { /* ignore */ } }
+  shadow.state = 'idle';
+  $('#shadow').hidden = true;
+}
+
+async function shadowListen() {
+  if (shadow.state === 'listening') {
+    if (shadowRec) { try { shadowRec.stop(); } catch (e) { /* ignore */ } }
+    else if (recording && recorder) { try { recorder.stop(); } catch (e) { /* ignore */ } }
+    return;
+  }
+  if (shadow.state === 'thinking') return;
+  try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+  shadow.state = 'listening'; shadow.heard = ''; shadow.msg = ''; renderShadow();
+  let text = '';
+  try {
+    const mode = sttMode();
+    if (mode === 'whisper' || mode === 'whisper-en') {
+      const res = await recordOnce({ vad: true });
+      if ($('#shadow').hidden) return;
+      if (res.blob) { shadow.state = 'thinking'; renderShadow(); text = await whisperText(res.blob, true, true); }
+    } else text = await browserOnce();
+  } catch (e) { toast(friendlyError(e)); }
+  if ($('#shadow').hidden) return;
+  shadow.state = 'idle';
+  if (text) { shadow.heard = text; markStudied(); } else shadow.msg = 'Não ouvi nada. Fale mais perto do microfone e tente de novo.';
+  renderShadow();
+}
+
+function onShadowClick(e) {
+  const b = e.target.closest('[data-sh]');
+  if (!b) return;
+  const a = b.dataset.sh;
+  if (a === 'close') closeShadow();
+  else if (a === 'hear') speak(shadow.text);
+  else if (a === 'slow') speak(shadow.text, 0.6);
+  else if (a === 'listen') shadowListen();
 }
 
 /* ---------------- Cartões e repetição espaçada ---------------- */
@@ -565,10 +835,11 @@ function renderChat() {
   if (!history.some((h) => !h.hidden)) {
     const anyKey = ['gemini', 'groq', 'custom'].some(hasKey);
     box.innerHTML = '<div class="welcome"><h2>Vamos conversar?</h2>' +
-      '<p class="muted">Fale (ou escreva) em inglês sobre o seu dia. Eu corrijo, mostro o jeito mais natural de dizer e guardo o que você aprendeu em flashcards.</p>' +
+      '<p class="muted">Fale (ou escreva) em inglês. Eu corrijo, mostro o jeito mais natural de dizer e guardo o que você aprendeu em flashcards.</p>' +
       (anyKey
-        ? '<button class="btn primary" id="startBtn">Começar a conversa</button>'
+        ? '<button class="btn primary" id="startBtn">Começar: ' + esc(currentScenario().label) + '</button><p class="muted small" style="margin:14px 0 0">Ou escolha outro cenário:</p>'
         : '<p>Primeiro, cole sua chave gratuita da IA nos Ajustes.</p><button class="btn primary" id="goSettings">Abrir Ajustes</button>') +
+      '<div class="scs">' + Object.keys(SCENARIOS).map((k) => '<button class="sc' + (k === scenarioKey ? ' active' : '') + '" data-sc="' + k + '"><b>' + esc(SCENARIOS[k].label) + '</b><span>' + esc(SCENARIOS[k].desc) + '</span></button>').join('') + '</div>' +
       '</div>';
     return;
   }
@@ -639,6 +910,7 @@ function entryHTML(h, isLast) {
       (d.natural_pt ? '<div class="pt">' + esc(d.natural_pt) + '</div>' : '') +
       '<div class="actions"><button class="btn small" data-act="speak" data-text="' + esc(d.natural) + '">Ouvir</button>' +
       '<button class="btn small" data-act="speak-slow" data-text="' + esc(d.natural) + '">Ouvir devagar</button>' +
+      '<button class="btn small" data-act="shadow" data-text="' + esc(d.natural) + '">Repetir</button>' +
       '<button class="btn small" data-act="save-natural"' + (savedKey(d.natural) ? ' disabled>Salvo' : '>Salvar cartão') + '</button></div></div>';
   }
 
@@ -686,6 +958,12 @@ function showError(e, retry) {
   scrollChat();
 }
 
+function cardsFromTutor(d) {
+  return d.gaps.map((g) => ({ en: g.en, pt: g.pt, ex: g.example, ex_pt: g.example_pt, note: 'Você disse "' + g.pt + '" em português.', kind: 'palavra nova' }))
+    .concat(d.corrections.map((c) => ({ en: c.corrected, pt: c.corrected_pt, src: c.original, note: c.why, kind: 'correção' })))
+    .concat(d.vocab.map((v) => ({ en: v.en, pt: v.pt, ex: v.example, ex_pt: v.example_pt, kind: 'vocabulário' })));
+}
+
 async function runTutorTurn() {
   if (busy) return;
   busy = true; cancelFlag = false; $('#sendBtn').disabled = true;
@@ -702,16 +980,20 @@ async function runTutorTurn() {
     const entry = { id: uid(), role: 'tutor', data, userText: lastUser ? lastUser.text : '' };
     if (lu) lu.status = 'ok';
     history.push(entry); saveHistory();
+    data.corrections.forEach((c, j) => {
+      if (c.original && c.corrected && norm(c.original) !== norm(c.corrected)) errorsLog.push({ id: entry.id + '-' + j, t: Date.now(), type: c.type, original: c.original, corrected: c.corrected, why: c.why });
+    });
+    saveErrors(); markStudied();
     if (settings.autoSave) {
-      const list = data.gaps.map((g) => ({ en: g.en, pt: g.pt, note: g.example ? 'Ex.: ' + g.example + (g.example_pt ? ' (' + g.example_pt + ')' : '') : '', kind: 'palavra nova' }))
-        .concat(data.corrections.map((c) => ({ en: c.corrected, pt: c.corrected_pt, note: (c.original ? 'Você disse: ' + c.original + '. ' : '') + c.why, kind: 'correção' })))
-        .concat(data.vocab.map((v) => ({ en: v.en, pt: v.pt, note: v.example ? 'Ex.: ' + v.example : '', kind: 'vocabulário' })));
+      const list = cardsFromTutor(data);
       const n = addCards(list);
       if (n) toast(n + (n === 1 ? ' cartão salvo' : ' cartões salvos'));
     }
     renderChat();
-    if (settings.autoSpeak && data.reply) speak(data.reply);
+    if (hf && data.reply) speak(data.reply, null, () => { if (hf && !busy) hfListen(); });
+    else if (settings.autoSpeak && data.reply) speak(data.reply);
   } catch (e) {
+    if (hf) { setHF(false); toast('Mãos livres pausado por causa de um erro'); }
     const cancelled = String(e && e.message) === 'CANCELLED';
     if (lu && !lu.hidden) {
       lu.status = 'error';
@@ -736,14 +1018,14 @@ function sendFromInput() {
   if (busy) { toast('Aguarde: ainda estou corrigindo a mensagem anterior'); return; }
   if (micWanted || listening) { micWanted = false; setMicUI(); if (rec) { try { rec.abort(); } catch (e) { /* ignore */ } } }
   if (recording && recorder) { recorder.discard = true; try { recorder.stop(); } catch (e) { /* ignore */ } }
-  input.value = ''; autosize();
+  input.value = ''; autosize(); markStudied();
   history.push({ id: uid(), role: 'user', text, status: 'pending' });
   saveHistory();
   runTutorTurn();
 }
 
 function startConversation() {
-  history.push({ id: uid(), role: 'user', hidden: true, text: '(The learner just opened the app. Greet them in one short sentence and ask how their day is going. Leave corrections empty and natural empty.)' });
+  history.push({ id: uid(), role: 'user', hidden: true, text: currentScenario().opener });
   saveHistory();
   runTutorTurn();
 }
@@ -812,7 +1094,8 @@ function renderReview() {
     const learned = cards.filter((c) => c.interval >= 21).length;
     el.innerHTML = '<div class="stats"><div class="stat"><b>' + due + '</b><span class="muted small">para revisar</span></div>' +
       '<div class="stat"><b>' + cards.length + '</b><span class="muted small">cartões</span></div>' +
-      '<div class="stat"><b>' + learned + '</b><span class="muted small">dominados</span></div></div>' +
+      '<div class="stat"><b>' + learned + '</b><span class="muted small">dominados</span></div>' +
+      '<div class="stat"><b>' + streakDays() + '</b><span class="muted small">dias seguidos</span></div></div>' +
       '<h3>Modo</h3><div class="seg" id="modeSeg">' +
       [['pt-en', 'Português para inglês'], ['en-pt', 'Inglês para português'], ['listen', 'Só áudio']].map((m) => '<button data-mode="' + m[0] + '" class="' + (rv.mode === m[0] ? 'active' : '') + '">' + m[1] + '</button>').join('') + '</div>' +
       '<p class="muted small" style="margin-top:2px">' + ({ 'pt-en': 'Veja em português e tente dizer em inglês em voz alta antes de virar.', 'en-pt': 'Veja o inglês e lembre o significado.', listen: 'Ouça a frase e tente entender antes de virar.' })[rv.mode] + '</p>' +
@@ -834,7 +1117,7 @@ function renderReview() {
   if (!c) { rv.queue.shift(); renderReview(); return; }
   const pct = rv.total ? Math.round((rv.done / rv.total) * 100) : 0;
   let front = '', back = '';
-  const speakBtn = '<button class="btn small" data-act="speak" data-text="' + esc(c.en) + '">Ouvir</button><button class="btn small" data-act="speak-slow" data-text="' + esc(c.en) + '">Devagar</button>';
+  const speakBtn = '<button class="btn small" data-act="speak" data-text="' + esc(c.en) + '">Ouvir</button><button class="btn small" data-act="speak-slow" data-text="' + esc(c.en) + '">Devagar</button><button class="btn small" data-act="shadow" data-text="' + esc(c.en) + '">Repetir</button>';
   if (rv.mode === 'pt-en') {
     front = '<div class="tag">Como se diz em inglês?</div><div class="big">' + esc(c.pt || c.en) + '</div>';
     back = '<hr><div class="big" style="color:var(--good)">' + esc(c.en) + '</div><div class="row">' + speakBtn + '</div>';
@@ -871,6 +1154,7 @@ function startReview(extra) {
 function gradeCard(g) {
   const id = rv.queue.shift();
   const c = cards.find((x) => x.id === id);
+  markStudied();
   if (c && !rv.extra) { Object.assign(c, schedule(c, g)); saveCards(); }
   if (g === 0) { rv.queue.push(id); } else { rv.done++; }
   if (g === 0 && rv.queue.length === 1) { /* único restante: segue direto */ }
@@ -947,6 +1231,28 @@ function makeLocalQuestion(c, pool) {
   return { id: c.id, kind: 'type', prompt: 'Escreva em inglês:', q: c.pt, answer: c.en, speakAnswer: c.en };
 }
 
+function errorsPanelHTML() {
+  let h = '<h3 style="margin-top:22px">Onde você mais erra</h3>';
+  if (!errorsLog.length) return h + '<p class="muted small">Quando a IA corrigir suas frases na conversa, os tipos de erro aparecem aqui, com um quiz só do que você erra.</p>';
+  const cnt = {};
+  errorsLog.forEach((e) => { const k = errType(e.type); cnt[k] = (cnt[k] || 0) + 1; });
+  const keys = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a]);
+  const max = cnt[keys[0]];
+  h += keys.map((k) => '<div class="erow"><div class="grow"><div class="small">' + esc(ERROR_TYPES[k]) + ' <span class="muted">(' + cnt[k] + ')</span></div><div class="bar"><i style="width:' + Math.round(cnt[k] / max * 100) + '%"></i></div></div>' +
+    '<button class="btn small" data-errq="' + k + '">Treinar</button></div>').join('');
+  return h + '<div class="row" style="margin-top:10px"><button class="btn grow" data-errq="all">Treinar todos os meus erros</button></div>' +
+    '<p class="muted small">' + errorsLog.length + ' erros registrados nas suas conversas.</p>';
+}
+
+function startErrorQuiz(type) {
+  const seen = new Set();
+  const list = shuffle(errorsLog.filter((e) => (type === 'all' || errType(e.type) === type) && e.original && e.corrected)).filter((e) => { const k = norm(e.corrected); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 8);
+  if (!list.length) { toast('Ainda não há erros desse tipo'); return; }
+  qz = { items: list.map((e) => ({ id: '', kind: 'type', prompt: 'Esta frase tem um erro. Escreva ela corrigida:', q: e.original, answer: e.corrected, explain: e.why, speakAnswer: e.corrected })),
+    i: 0, score: 0, missed: [], answered: false, loading: false, title: type === 'all' ? 'Seus erros mais comuns' : 'Seus erros: ' + ERROR_TYPES[type] };
+  renderQuiz();
+}
+
 function startLocalQuiz() {
   const usable = cards.filter((c) => c.en);
   if (usable.length < 4) { toast('Precisa de pelo menos 4 cartões'); return; }
@@ -988,7 +1294,7 @@ function renderQuiz() {
     el.innerHTML = '<h2>Quiz</h2><p class="muted">Teste o que você já salvou. Você pode fazer um quiz direto dos cartões ou deixar a IA criar frases novas com lacunas usando o que você está estudando.</p>' +
       '<div class="row" style="margin-top:12px"><button class="btn primary grow" id="qLocal">Quiz dos meus cartões</button></div>' +
       '<div class="row" style="margin-top:10px"><button class="btn grow" id="qAI">Quiz com IA (lacunas)</button></div>' +
-      '<p class="muted small">' + cards.length + ' cartões salvos. O quiz dos cartões precisa de pelo menos 4.</p>';
+      '<p class="muted small">' + cards.length + ' cartões salvos. O quiz dos cartões precisa de pelo menos 4.</p>' + errorsPanelHTML();
     return;
   }
 
@@ -1063,7 +1369,7 @@ function answerQuiz(chosen) {
     ok = a === b;
     if (!ok && a && b.length > 6 && lev(a, b) <= 1) { ok = true; close = true; }
   }
-  qz.answered = true;
+  qz.answered = true; markStudied();
   qz.last = { ok, close, chosen };
   if (ok) qz.score++;
   else {
@@ -1078,6 +1384,8 @@ function onQuizClick(e) {
   const t = e.target;
   const act = t.closest('[data-act]');
   if (act) { if (act.dataset.act === 'speak') speak(act.dataset.text); return; }
+  const eq = t.closest('[data-errq]');
+  if (eq) return startErrorQuiz(eq.dataset.errq);
   if (t.closest('#qLocal')) return startLocalQuiz();
   if (t.closest('#qAI')) return startAIQuiz();
   if (t.closest('#qExit')) { qz = { items: [], i: 0, score: 0, missed: [], answered: false, loading: false, title: '' }; renderQuiz(); return; }
@@ -1241,6 +1549,7 @@ function renderSettings() {
     '<label class="lbl">Velocidade: <span id="rateVal">' + Number(settings.rate).toFixed(2) + '</span></label><input type="range" id="rate" min="0.5" max="1.2" step="0.05" value="' + settings.rate + '" style="width:100%">' +
     '<div class="row" style="margin-top:8px"><button class="btn small" id="voiceTest">Testar voz</button></div>' +
     '<h2>Dados</h2><p class="muted small">Tudo fica no navegador deste celular. Se limpar os dados do Chrome, os cartões somem. Faça backup de vez em quando.</p>' +
+    '<p class="muted small">Seus dados ficam só neste aparelho. ' + (stats.lastBackup ? 'Último backup: ' + new Date(stats.lastBackup).toLocaleDateString('pt-BR') + '.' : 'Você ainda não fez nenhum backup.') + '</p>' +
     '<div class="row"><button class="btn" id="exportBtn">Exportar backup</button><button class="btn" id="importBtn">Importar backup</button><input type="file" id="importFile" accept="application/json" hidden></div>' +
     '<div class="row" style="margin-top:10px"><button class="btn danger small" id="clearChat">Limpar conversa</button></div>' +
     (installEvt ? '<div class="row" style="margin-top:14px"><button class="btn primary" id="installBtn">Instalar o app na tela inicial</button></div>' : '') +
@@ -1285,12 +1594,13 @@ async function testConnection(btn) {
 
 function exportBackup() {
   const s = Object.assign({}, settings, { keys: { gemini: '', groq: '', custom: '' } });
-  const blob = new Blob([JSON.stringify({ app: 'speak-up', version: 1, exported: new Date().toISOString(), settings: s, cards, history: history.slice(-60) }, null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify({ app: 'speak-up', version: 1, exported: new Date().toISOString(), settings: s, cards, history: history.slice(-60), errors: errorsLog.slice(-300), days: stats.days }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = 'speak-up-backup-' + new Date().toISOString().slice(0, 10) + '.json';
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  stats.lastBackup = Date.now(); saveStats();
   toast('Backup salvo (sem a chave da API)');
 }
 
@@ -1303,7 +1613,9 @@ function importBackup(file) {
       const before = cards.length;
       addCards(d.cards.map((c) => c));
       // restaura o agendamento dos cartões importados
-      d.cards.forEach((c) => { const m = cards.find((x) => norm(x.en) === norm(c.en)); if (m && c.due) Object.assign(m, { due: c.due, interval: c.interval, ease: c.ease, reps: c.reps, lapses: c.lapses, created: c.created || m.created }); });
+      d.cards.forEach((c) => { const m = cards.find((x) => norm(x.en) === norm(c.en)); if (m && c.due) Object.assign(m, { due: c.due, interval: c.interval, ease: c.ease, reps: c.reps, lapses: c.lapses, streak: c.streak || 0, created: c.created || m.created }); });
+      if (Array.isArray(d.errors)) { const have = new Set(errorsLog.map((e) => e.id)); d.errors.forEach((e) => { if (e && e.id && !have.has(e.id)) errorsLog.push(e); }); saveErrors(); }
+      if (Array.isArray(d.days)) { stats.days = Array.from(new Set(stats.days.concat(d.days))).sort().slice(-400); saveStats(); }
       saveCards(); renderCards();
       toast((cards.length - before) + ' cartões importados');
     } catch (e) { toast('Esse arquivo não parece um backup do Speak Up'); }
@@ -1327,6 +1639,8 @@ function switchTab(name) {
 function init() {
   $('#tabbar').addEventListener('click', (e) => { const b = e.target.closest('button[data-tab]'); if (b) switchTab(b.dataset.tab); });
   $('#chat').addEventListener('click', (e) => {
+    const sc = e.target.closest('[data-sc]');
+    if (sc) { scenarioKey = sc.dataset.sc; LS.set('su_scenario', scenarioKey); return renderChat(); }
     if (e.target.closest('#startBtn')) return startConversation();
     if (e.target.closest('#goSettings')) return switchTab('settings');
     onChatClick(e);
@@ -1338,6 +1652,14 @@ function init() {
   $('#cardsBody').addEventListener('input', (e) => { if (e.target.id === 'cardSearch') { cardFilter = e.target.value; renderCards(); } });
   ['click', 'change', 'input'].forEach((ev) => $('#settingsBody').addEventListener(ev, onSettingsEvent));
 
+  $('#hfBtn').addEventListener('click', () => setHF(!hf));
+  $('#newBtn').addEventListener('click', () => {
+    if (history.some((h) => !h.hidden) && !confirm('Começar uma nova conversa? O histórico da conversa atual será apagado (seus cartões ficam).')) return;
+    if (hf) setHF(false);
+    history = []; saveHistory(); renderChat(); switchTab('chat');
+  });
+  $('#shadow').addEventListener('click', onShadowClick);
+  document.addEventListener('click', (e) => { const b = e.target.closest('[data-act="shadow"]'); if (b) openShadow(b.dataset.text); });
   $('#micBtn').addEventListener('click', toggleMic);
   $('#langBtn').addEventListener('click', toggleLang);
   $('#sendBtn').addEventListener('click', sendFromInput);
@@ -1365,6 +1687,12 @@ function init() {
   updateBadge();
   updateLangBtn();
   renderChat();
+  if (LS.get('su_stats', null) === null) saveStats();
+  const lastB = stats.lastBackup || stats.since || Date.now();
+  if (cards.length >= 5 && Date.now() - lastB > 14 * DAY && stats.reminded !== dayKey()) {
+    stats.reminded = dayKey(); saveStats();
+    setTimeout(() => toast('Faz mais de 2 semanas sem backup. Vá em Ajustes e toque em Exportar backup.'), 1500);
+  }
 }
 
 document.addEventListener('DOMContentLoaded', init);
