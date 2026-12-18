@@ -128,9 +128,9 @@ function tutorSystem() {
     ' "gaps": [ { "pt": "the Portuguese word or phrase the learner used", "en": "the English word or phrase that fits the context", "example": "one short English example sentence", "example_pt": "tradução do exemplo" } ],',
     ' "reply": "your reply in English, 1 to 3 short sentences, reacting to what they said and ending with ONE follow-up question",',
     ' "reply_pt": "tradução em português do Brasil da sua resposta",',
-    ' "vocab": [ { "en": "useful word or chunk from the natural version", "pt": "tradução em português", "example": "short example sentence in English" } ]',
+    ' "vocab": [ { "en": "useful word or chunk from the natural version", "pt": "tradução em português do SENTIDO que tem nessa conversa", "example": "short example sentence in English, about the learner\'s own situation when possible", "example_pt": "tradução do exemplo" } ]',
     '}',
-    'Rules: corrections is an empty array if there are no real mistakes, and gaps is an empty array if the learner used no Portuguese words. Give at most 3 corrections, at most 3 gaps and at most 4 vocab items. Do not repeat gap words in vocab. Prefer useful phrases and collocations over single easy words. Write explanations in Brazilian Portuguese. Your reply must match the learner level.'
+    'Rules: corrections is an empty array if there are no real mistakes, and gaps is an empty array if the learner used no Portuguese words. Give at most 3 corrections, at most 3 gaps and at most 4 vocab items. Do not repeat gap words in vocab. Prefer useful phrases and collocations over single easy words. Write explanations in Brazilian Portuguese. Your reply must match the learner level. Flashcard quality: every item in corrections, gaps and vocab becomes a flashcard that will be studied later WITHOUT the conversation, so it must make sense on its own. Vocab items should be natural chunks of 2 to 5 words with their preposition or verb (for example "wake up late", "be in a hurry"), never isolated easy words, never a whole sentence, and never a word that is already in the learner\'s own message spelled correctly. The Portuguese must be the natural translation of that exact chunk, not a literal word-by-word one. Always include an example and its translation.'
   ].join('\n');
 }
 
@@ -298,7 +298,7 @@ function normalizeTutor(o) {
     gaps: Array.isArray(o.gaps) ? o.gaps.filter((g) => g && g.pt && g.en).slice(0, 4).map((g) => ({ pt: s(g.pt), en: s(g.en), example: s(g.example), example_pt: s(g.example_pt) })) : [],
     natural: s(o.natural), natural_pt: s(o.natural_pt),
     reply: s(o.reply), reply_pt: s(o.reply_pt),
-    vocab: Array.isArray(o.vocab) ? o.vocab.filter((v) => v && v.en && v.pt).slice(0, 5).map((v) => ({ en: s(v.en), pt: s(v.pt), example: s(v.example) })) : []
+    vocab: Array.isArray(o.vocab) ? o.vocab.filter((v) => v && v.en && v.pt).slice(0, 5).map((v) => ({ en: s(v.en), pt: s(v.pt), example: s(v.example), example_pt: s(v.example_pt) })) : []
   };
 }
 
@@ -500,13 +500,21 @@ function addCards(list) {
     if (!key || seen.has(key)) return;
     seen.add(key);
     cards.push({
-      id: uid(), en: c.en.trim(), pt: (c.pt || '').trim(), note: (c.note || '').trim(), kind: c.kind || 'frase',
+      id: uid(), en: c.en.trim(), pt: (c.pt || '').trim(), note: (c.note || '').trim(), ex: (c.ex || '').trim(), ex_pt: (c.ex_pt || '').trim(), src: (c.src || '').trim(), kind: c.kind || 'frase',
       created: Date.now(), due: Date.now(), interval: 0, ease: 2.5, reps: 0, lapses: 0
     });
     n++;
   });
   if (n) saveCards();
   return n;
+}
+
+function cardExtraHTML(c) {
+  let h = '';
+  if (c.src && norm(c.src) !== norm(c.en)) h += '<div class="pt"><span class="lab">Você disse</span> ' + diffHTML(c.src, c.en).a + '</div>';
+  if (c.ex) h += '<div class="pt"><span class="lab">Exemplo</span> ' + esc(c.ex) + (c.ex_pt ? '<br><span class="muted">' + esc(c.ex_pt) + '</span>' : '') + '</div>';
+  if (c.note) h += '<div class="pt">' + esc(c.note) + '</div>';
+  return h;
 }
 
 const dueCards = () => cards.filter((c) => c.due <= Date.now()).sort((a, b) => a.due - b.due);
@@ -749,7 +757,7 @@ function onChatClick(e) {
     p.hidden = !p.hidden; b.textContent = p.hidden ? 'Traduzir' : 'Esconder';
   } else if (act === 'save-corr' && entry) {
     const c = entry.data.corrections[+b.dataset.j];
-    if (addCards([{ en: c.corrected, pt: c.corrected_pt, note: (c.original ? 'Você disse: ' + c.original + '. ' : '') + c.why, kind: 'correção' }])) toast('Cartão salvo');
+    if (addCards([{ en: c.corrected, pt: c.corrected_pt, src: c.original, note: c.why, kind: 'correção' }])) toast('Cartão salvo');
     b.disabled = true; b.textContent = 'Salvo';
   } else if (act === 'save-natural' && entry) {
     const d = entry.data;
@@ -757,11 +765,11 @@ function onChatClick(e) {
     toast('Cartão salvo'); b.disabled = true; b.textContent = 'Salvo';
   } else if (act === 'save-vocab' && entry) {
     const v = entry.data.vocab[+b.dataset.j];
-    addCards([{ en: v.en, pt: v.pt, note: v.example ? 'Ex.: ' + v.example : '', kind: 'vocabulário' }]);
+    addCards([{ en: v.en, pt: v.pt, ex: v.example, ex_pt: v.example_pt, kind: 'vocabulário' }]);
     toast('Cartão salvo'); b.disabled = true; b.textContent = 'Salvo';
   } else if (act === 'save-gap' && entry) {
     const g = entry.data.gaps[+b.dataset.j];
-    addCards([{ en: g.en, pt: g.pt, note: g.example ? 'Ex.: ' + g.example + (g.example_pt ? ' (' + g.example_pt + ')' : '') : '', kind: 'palavra nova' }]);
+    addCards([{ en: g.en, pt: g.pt, ex: g.example, ex_pt: g.example_pt, note: 'Você disse "' + g.pt + '" em português.', kind: 'palavra nova' }]);
     toast('Cartão salvo'); b.disabled = true; b.textContent = 'Salvo';
   } else if (act === 'cancel') {
     cancelRequests();
@@ -826,7 +834,7 @@ function renderReview() {
     front = '<div class="tag">Ouça e tente entender</div><div class="row">' + speakBtn + '</div>';
     back = '<hr><div class="big">' + esc(c.en) + '</div><div class="pt">' + esc(c.pt) + '</div>';
   }
-  const note = c.note ? '<div class="pt">' + esc(c.note) + '</div>' : '';
+  const note = cardExtraHTML(c);
 
   el.innerHTML = '<div class="row small muted"><span class="grow">' + (rv.extra ? 'Treino extra' : 'Revisão') + '</span><span>' + rv.done + ' de ' + rv.total + '</span></div>' +
     '<div class="progress"><i style="width:' + pct + '%"></i></div>' +
@@ -834,7 +842,8 @@ function renderReview() {
     (rv.revealed
       ? '<div class="grades">' + [['De novo', 0], ['Difícil', 1], ['Bom', 2], ['Fácil', 3]].map((g) => '<button class="g' + g[1] + '" data-grade="' + g[1] + '">' + g[0] + '<small>' + (rv.extra ? '' : fmtWait(c, g[1])) + '</small></button>').join('') + '</div>'
       : '<button class="btn primary" style="width:100%" id="reveal">Mostrar resposta</button>') +
-    '<div class="row" style="margin-top:14px"><button class="btn small" id="endReview">Encerrar sessão</button></div>';
+    '<div class="row" style="margin-top:14px"><button class="btn small" id="endReview">Encerrar sessão</button>' +
+    '<button class="btn small" data-rvedit="' + c.id + '">Editar</button><button class="btn small danger" data-rvdel="' + c.id + '">Apagar</button></div>';
 
   if (!rv.revealed && rv.mode === 'listen') speak(c.en);
 }
@@ -867,6 +876,14 @@ function onReviewClick(e) {
     if (act.dataset.act === 'speak') speak(act.dataset.text);
     else if (act.dataset.act === 'speak-slow') speak(act.dataset.text, 0.6);
     return;
+  }
+  const re = t.closest('[data-rvedit]');
+  if (re) { editId = re.dataset.rvedit; editDraft = null; editMsg = ''; cardFilter = ''; switchTab('cards'); return; }
+  const rd = t.closest('[data-rvdel]');
+  if (rd) {
+    if (!confirm('Apagar este cartão?')) return;
+    cards = cards.filter((x) => x.id !== rd.dataset.rvdel); saveCards();
+    rv.queue = rv.queue.filter((id) => id !== rd.dataset.rvdel); rv.revealed = false; toast('Cartão apagado'); renderReview(); return;
   }
   if (t.closest('#startReview')) return startReview(false);
   if (t.closest('#startExtra')) return startReview(true);
@@ -1062,24 +1079,58 @@ function onQuizClick(e) {
 /* ---------------- Lista de cartões ---------------- */
 
 let cardFilter = '';
+let editId = null, editDraft = null, editMsg = '', editBusy = false;
+
+function editFormHTML(c) {
+  const d = editDraft || { en: c.en, pt: c.pt, ex: c.ex || '', ex_pt: c.ex_pt || '', note: c.note || '' };
+  const f = (id, label, v, ph) => '<label class="lbl">' + label + '</label><textarea class="field" id="' + id + '" rows="2" placeholder="' + esc(ph || '') + '">' + esc(v) + '</textarea>';
+  return '<div class="item edit"><div class="txt">' +
+    f('edEn', 'Inglês', d.en) + f('edPt', 'Português', d.pt) + f('edEx', 'Exemplo em inglês (opcional)', d.ex) + f('edExPt', 'Tradução do exemplo (opcional)', d.ex_pt) + f('edNote', 'Observação (opcional)', d.note) +
+    (editMsg ? '<div class="box" style="margin-top:10px">' + editMsg + '</div>' : '') +
+    '<div class="row" style="margin-top:10px;flex-wrap:wrap">' +
+    '<button class="btn primary" data-ed="save"' + (editBusy ? ' disabled' : '') + '>Salvar</button>' +
+    '<button class="btn" data-ed="ai"' + (editBusy ? ' disabled' : '') + '>' + (editBusy ? 'Avaliando...' : 'Avaliar com IA') + '</button>' +
+    '<button class="btn" data-ed="cancel">Cancelar</button></div>' +
+    '<p class="muted small" style="margin:6px 0 0">Avaliar com IA confere o inglês, a tradução e o exemplo, e preenche os campos com a versão corrigida. Você ainda precisa tocar em Salvar.</p>' +
+    '</div></div>';
+}
 
 function renderCards() {
   const el = $('#cardsBody');
   const f = norm(cardFilter);
-  const list = cards.slice().sort((a, b) => b.created - a.created).filter((c) => !f || norm(c.en).includes(f) || norm(c.pt).includes(f));
+  const list = cards.slice().sort((a, b) => b.created - a.created).filter((c) => !f || c.id === editId || norm(c.en).includes(f) || norm(c.pt).includes(f));
   el.innerHTML = '<h2>Meus cartões</h2>' +
     '<input class="field" id="cardSearch" placeholder="Buscar..." value="' + esc(cardFilter) + '">' +
     '<details class="box"><summary>Adicionar cartão manualmente</summary>' +
     '<label class="lbl">Inglês</label><input class="field" id="newEn" placeholder="e.g. I woke up late">' +
     '<label class="lbl">Português (deixe vazio para a IA traduzir)</label><input class="field" id="newPt" placeholder="Acordei tarde">' +
     '<div class="row" style="margin-top:10px"><button class="btn primary" id="addCard">Adicionar</button></div></details>' +
-    (list.length ? list.map((c) => '<div class="item"><div class="txt"><div class="en">' + esc(c.en) + '</div><div class="pt" style="margin:2px 0 0">' + esc(c.pt) + '</div>' +
-      (c.note ? '<div class="meta">' + esc(c.note) + '</div>' : '') +
+    (list.length ? list.map((c) => c.id === editId ? editFormHTML(c) : '<div class="item"><div class="txt"><div class="en">' + esc(c.en) + '</div><div class="pt" style="margin:2px 0 0">' + esc(c.pt) + '</div>' +
+      cardExtraHTML(c) +
       '<div class="meta">' + esc(c.kind) + ' - ' + (c.due <= Date.now() ? 'para revisar' : 'próxima revisão em ' + Math.max(1, Math.round((c.due - Date.now()) / DAY)) + ' d') + '</div></div>' +
-      '<div class="row" style="flex-direction:column;gap:6px"><button class="btn small" data-act="speak" data-text="' + esc(c.en) + '">Ouvir</button><button class="btn small danger" data-del="' + c.id + '">Apagar</button></div></div>').join('')
+      '<div class="row" style="flex-direction:column;gap:6px"><button class="btn small" data-act="speak" data-text="' + esc(c.en) + '">Ouvir</button><button class="btn small" data-edit="' + c.id + '">Editar</button><button class="btn small danger" data-del="' + c.id + '">Apagar</button></div></div>').join('')
       : '<p class="muted">' + (cards.length ? 'Nada encontrado.' : 'Ainda não há cartões. Converse na aba Conversa para criar alguns.') + '</p>');
   const s = $('#cardSearch');
-  if (cardFilter) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
+  if (cardFilter && !editId) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
+  if (editId) { const e = $('#edEn'); if (e && !editBusy) e.scrollIntoView && e.scrollIntoView({ block: 'center' }); }
+}
+
+function readEditForm() {
+  const v = (id) => ($('#' + id) ? $('#' + id).value.trim() : '');
+  return { en: v('edEn'), pt: v('edPt'), ex: v('edEx'), ex_pt: v('edExPt'), note: v('edNote') };
+}
+
+function closeEdit() { editId = null; editDraft = null; editMsg = ''; editBusy = false; }
+
+async function aiReviewCard(c) {
+  const d = editDraft;
+  const sys = 'You are an English teacher checking a flashcard that a Brazilian Portuguese speaker edited. Fix the English so it is correct and natural, keeping the learner\'s meaning. Make "pt" a natural Brazilian Portuguese translation of exactly that English. If the card is a word or chunk, keep or write a short English example sentence ("ex") with its translation ("ex_pt"); if the card is a full sentence, ex and ex_pt may be empty. "note" is an optional short note in Brazilian Portuguese, only if useful, otherwise empty. "comment" is one short sentence in Brazilian Portuguese saying what you changed and why, or that everything was already right. Respond with ONLY JSON: {"en":"","pt":"","ex":"","ex_pt":"","note":"","comment":""}';
+  const r = await callAI(sys, [{ role: 'user', content: JSON.stringify({ en: d.en, pt: d.pt, ex: d.ex, ex_pt: d.ex_pt, note: d.note }) }], (o) => o && typeof o.en === 'string' && o.en.trim());
+  const S = (x) => String(x == null ? '' : x).trim();
+  const before = d.en;
+  editDraft = { en: S(r.en) || d.en, pt: S(r.pt) || d.pt, ex: S(r.ex), ex_pt: S(r.ex_pt), note: S(r.note) };
+  const df = diffHTML(before, editDraft.en);
+  editMsg = '<div>' + esc(S(r.comment) || 'Revisado.') + '</div>' + (df.changed ? '<div class="cmp"><span class="lab">Antes</span> ' + df.a + '<br><span class="lab">Agora</span> ' + df.b + '</div>' : '');
 }
 
 async function onCardsClick(e) {
@@ -1087,7 +1138,35 @@ async function onCardsClick(e) {
   const act = t.closest('[data-act]');
   if (act) { if (act.dataset.act === 'speak') speak(act.dataset.text); return; }
   const del = t.closest('[data-del]');
-  if (del) { cards = cards.filter((c) => c.id !== del.dataset.del); saveCards(); renderCards(); toast('Cartão apagado'); return; }
+  if (del) {
+    if (!confirm('Apagar este cartão?')) return;
+    if (editId === del.dataset.del) closeEdit();
+    cards = cards.filter((c) => c.id !== del.dataset.del); saveCards(); renderCards(); toast('Cartão apagado'); return;
+  }
+  const ed = t.closest('[data-edit]');
+  if (ed) { editId = ed.dataset.edit; editDraft = null; editMsg = ''; editBusy = false; renderCards(); return; }
+  const eb = t.closest('[data-ed]');
+  if (eb) {
+    const c = cards.find((x) => x.id === editId);
+    if (!c) { closeEdit(); renderCards(); return; }
+    const what = eb.dataset.ed;
+    if (what === 'cancel') { closeEdit(); renderCards(); return; }
+    editDraft = readEditForm();
+    if (!editDraft.en) { toast('O inglês não pode ficar vazio'); return; }
+    if (what === 'save') {
+      const dup = cards.some((x) => x.id !== c.id && norm(x.en) === norm(editDraft.en));
+      if (dup) { toast('Já existe outro cartão com esse inglês'); return; }
+      Object.assign(c, { en: editDraft.en, pt: editDraft.pt, ex: editDraft.ex, ex_pt: editDraft.ex_pt, note: editDraft.note });
+      if (c.src && norm(c.src) === norm(c.en)) c.src = '';
+      saveCards(); closeEdit(); renderCards(); toast('Cartão salvo'); return;
+    }
+    if (what === 'ai') {
+      editBusy = true; editMsg = ''; renderCards();
+      try { await aiReviewCard(c); } catch (err) { editMsg = esc(friendlyError(err)); }
+      editBusy = false; renderCards(); return;
+    }
+    return;
+  }
   if (t.closest('#addCard')) {
     const en = $('#newEn').value.trim();
     let pt = $('#newPt').value.trim();

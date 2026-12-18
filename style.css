@@ -151,3 +151,8 @@ details.box summary{cursor:pointer}
 .lang{width:44px;height:46px;border-radius:14px;border:1px solid var(--border);background:var(--surface2);color:var(--text);font-weight:700;font-size:14px;flex:none}
 .lang.pt{background:var(--amber);border-color:var(--amber);color:#2b1a00}
 .lang[hidden]{display:none}
+
+/* cartões: rótulos e edição */
+.pt .lab{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.7px;margin-right:4px}
+.item.edit{display:block}
+.item.edit textarea.field{resize:vertical;min-height:44px}
