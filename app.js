@@ -1071,10 +1071,10 @@ let extracting = false;
 
 const EXTRACT_SYSTEM = () => [
   'You turn a learner\'s message into high quality English flashcards. The learner is a Brazilian Portuguese speaker, a medical student, level ' + settings.level + '.',
-  'You receive: what they said (it may contain Portuguese words), the corrected English text, and the English side of cards they already have.',
+  'You receive: what they said (it may contain Portuguese words and mistakes; use it only to know the topics and what they wanted to say), the NATURAL version, which is how a native speaker would say the same message (this is the ONLY source of English for the cards), its Portuguese translation (use it to get the real meaning right), and the English side of cards they already have.',
   'Cover EVERY topic in the message (studies and medicine, daily life, hobbies, games, news, opinions, plans). Make at least one card for each distinct topic, then fill the rest with the most useful items. Never focus on only the first part of the text.',
   'Card types: "vocab" = a word or chunk of 1 to 5 words together with its preposition or verb (collocation), useful to say again; "expression" = idiom, phrasal verb, fixed expression or discourse connector; "sentence" = a complete, natural sentence from the text worth memorizing as a model (at most a quarter of the cards). Portuguese words the learner used become vocab with the right English.',
-  'Each card must make sense on its own, without the conversation. "en" is what to remember. "pt" is the natural Brazilian Portuguese meaning IN THIS CONTEXT, short, never word by word when it is an idiom. "ex" is the sentence of the corrected text where it appears (copy it, trim it if very long). "ex_pt" is the natural Portuguese translation of that whole sentence. "note" is one short sentence in Portuguese about nuance or usage, or empty if there is nothing useful.',
+  'Each card must make sense on its own, without the conversation. "en" is what to remember. "pt" is the natural Brazilian Portuguese meaning IN THIS CONTEXT, short, never word by word when it is an idiom. "ex" is the sentence of the natural text where it appears (copy it exactly, trim it if very long); "en" must be a piece of that natural text, written exactly as a native speaker wrote it there, never the learner\'s own wording. "ex_pt" is the natural Portuguese translation of that whole sentence. "note" is one short sentence in Portuguese about nuance or usage, or empty if there is nothing useful.',
   'Skip trivial words (the, is, very, good, thing...), proper names alone, and anything the learner already has. Technical medical terms are welcome. No duplicates and no two cards for the same idea.',
   'Respond with ONLY JSON: {"cards":[{"en":"","pt":"","ex":"","ex_pt":"","note":"","type":"vocab"}]}'
 ].join('\n');
@@ -1092,7 +1092,8 @@ async function extractCards(entry, manual) {
   const user = JSON.stringify({
     task: 'Make about ' + n + (entry.extracted ? ' ADDITIONAL' : '') + ' flashcards from this message.',
     learner_said: said,
-    corrected_text: (entry.data && (entry.data.corrected_full || entry.data.natural)) || said,
+    natural_text: (entry.data && (entry.data.natural || entry.data.corrected_full)) || said,
+    natural_text_in_portuguese: (entry.data && entry.data.natural_pt) || '',
     cards_already_saved: have
   });
   toast('Criando cartões do seu texto...');
