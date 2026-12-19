@@ -267,7 +267,8 @@ function attemptList() {
 const retrySame = (e) => /^HTTP_(429|500|502|503|504)/.test(String(e && e.message)) || /^(TIMEOUT|BAD_JSON)$/.test(String(e && e.message)) || /Failed to fetch|NetworkError|Load failed/i.test(String(e && e.message));
 
 // "check" (opcional) valida a resposta; se vier vazia ou incompleta, conta como falha e tenta de novo.
-async function callAI(system, messages, check) {
+async function callAI(system, messages, check, opts) {
+  const say = (t) => { if (!(opts && opts.quiet)) setStatus(t); };   // chamadas em segundo plano não mexem no indicador da conversa
   const list = attemptList();
   if (!list.length) throw new Error('NO_KEY');
   cancelFlag = false;   // um cancelamento antigo não pode derrubar a próxima chamada
@@ -286,13 +287,13 @@ async function callAI(system, messages, check) {
         if (String(e && e.message) === 'CANCELLED') throw e;
         if (!firstErr) firstErr = e;
         if (Date.now() - t0 > 90000) break;
-        if (t === 0 && retrySame(e)) { setStatus(PROVIDER_NAMES[a.p] + ' está ocupado, tentando de novo...'); await sleep(1500); continue; }
+        if (t === 0 && retrySame(e)) { say(PROVIDER_NAMES[a.p] + ' está ocupado, tentando de novo...'); await sleep(1500); continue; }
         break;
       }
     }
     if (Date.now() - t0 > 90000) break;
     const nx = list[i + 1];
-    if (nx) setStatus(nx.p === a.p ? 'Tentando o modelo reserva...' : 'Trocando para ' + PROVIDER_NAMES[nx.p] + '...');
+    if (nx) say(nx.p === a.p ? 'Tentando o modelo reserva...' : 'Trocando para ' + PROVIDER_NAMES[nx.p] + '...');
   }
   throw firstErr;
 }
@@ -1015,7 +1016,8 @@ function entryHTML(h, isLast) {
       '<div class="actions"><button class="btn small" data-act="speak" data-text="' + esc(d.natural) + '">Ouvir</button>' +
       '<button class="btn small" data-act="speak-slow" data-text="' + esc(d.natural) + '">Ouvir devagar</button>' +
       '<button class="btn small" data-act="shadow" data-text="' + esc(d.natural) + '">Repetir</button>' +
-      '<button class="btn small" data-act="save-natural"' + (savedKey(d.natural) ? ' disabled>Salvo' : '>Salvar cartão') + '</button></div></div>';
+      '<button class="btn small" data-act="save-natural"' + (savedKey(d.natural) ? ' disabled>Salvo' : '>Salvar cartão') + '</button>' +
+      (h.userText ? '<button class="btn small" data-act="more-cards" data-id="' + h.id + '">Mais cartões</button>' : '') + '</div></div>';
   }
 
   if (d.vocab.length) {
@@ -1062,6 +1064,51 @@ function showError(e, retry) {
   scrollChat();
 }
 
+/* ---------------- Criação de muitos cartões a partir de um texto ---------------- */
+
+const wordCount = (t) => String(t || '').split(/\s+/).filter(Boolean).length;
+let extracting = false;
+
+const EXTRACT_SYSTEM = () => [
+  'You turn a learner\'s message into high quality English flashcards. The learner is a Brazilian Portuguese speaker, a medical student, level ' + settings.level + '.',
+  'You receive: what they said (it may contain Portuguese words), the corrected English text, and the English side of cards they already have.',
+  'Cover EVERY topic in the message (studies and medicine, daily life, hobbies, games, news, opinions, plans). Make at least one card for each distinct topic, then fill the rest with the most useful items. Never focus on only the first part of the text.',
+  'Card types: "vocab" = a word or chunk of 1 to 5 words together with its preposition or verb (collocation), useful to say again; "expression" = idiom, phrasal verb, fixed expression or discourse connector; "sentence" = a complete, natural sentence from the text worth memorizing as a model (at most a quarter of the cards). Portuguese words the learner used become vocab with the right English.',
+  'Each card must make sense on its own, without the conversation. "en" is what to remember. "pt" is the natural Brazilian Portuguese meaning IN THIS CONTEXT, short, never word by word when it is an idiom. "ex" is the sentence of the corrected text where it appears (copy it, trim it if very long). "ex_pt" is the natural Portuguese translation of that whole sentence. "note" is one short sentence in Portuguese about nuance or usage, or empty if there is nothing useful.',
+  'Skip trivial words (the, is, very, good, thing...), proper names alone, and anything the learner already has. Technical medical terms are welcome. No duplicates and no two cards for the same idea.',
+  'Respond with ONLY JSON: {"cards":[{"en":"","pt":"","ex":"","ex_pt":"","note":"","type":"vocab"}]}'
+].join('\n');
+
+const KIND_OF = { vocab: 'vocabulário', expression: 'expressão', sentence: 'frase' };
+
+async function extractCards(entry, manual) {
+  const said = String((entry && entry.userText) || '').trim();
+  if (!said) { if (manual) toast('Não achei o texto dessa mensagem'); return; }
+  if (extracting) { if (manual) toast('Já estou criando cartões, aguarde'); return; }
+  extracting = true;
+  const words = wordCount(said);
+  const n = Math.max(6, Math.min(40, Math.round(words / 10)));
+  const have = cards.slice(-150).map((c) => c.en);
+  const user = JSON.stringify({
+    task: 'Make about ' + n + (entry.extracted ? ' ADDITIONAL' : '') + ' flashcards from this message.',
+    learner_said: said,
+    corrected_text: (entry.data && (entry.data.corrected_full || entry.data.natural)) || said,
+    cards_already_saved: have
+  });
+  toast('Criando cartões do seu texto...');
+  try {
+    const raw = await callAI(EXTRACT_SYSTEM(), [{ role: 'user', content: user }], (o) => o && Array.isArray(o.cards) && o.cards.length > 0, { quiet: true });
+    const S = (x) => String(x == null ? '' : x).trim();
+    const list = raw.cards.filter((c) => c && S(c.en) && S(c.pt) && S(c.en).length <= 180).slice(0, 45)
+      .map((c) => ({ en: S(c.en), pt: S(c.pt), ex: S(c.ex), ex_pt: S(c.ex_pt), note: S(c.note), kind: KIND_OF[S(c.type)] || 'vocabulário' }));
+    const added = addCards(list);
+    entry.extracted = true; saveHistory();
+    toast(added ? added + (added === 1 ? ' cartão novo criado' : ' cartões novos criados') : 'Nenhum cartão novo (você já tem esses)');
+  } catch (e) {
+    toast(String(e && e.message) === 'CANCELLED' ? 'Criação de cartões cancelada' : 'Não consegui criar os cartões extras. Toque em Mais cartões para tentar de novo.');
+  } finally { extracting = false; }
+}
+
 function cardsFromTutor(d) {
   return d.gaps.map((g) => ({ en: g.en, pt: g.pt, ex: g.example, ex_pt: g.example_pt, note: 'Você disse "' + g.pt + '" em português.', kind: 'palavra nova' }))
     .concat(d.corrections.map((c) => ({ en: c.corrected, pt: c.corrected_pt, src: c.original, note: c.why, kind: 'correção' })))
@@ -1092,6 +1139,7 @@ async function runTutorTurn() {
       const list = cardsFromTutor(data);
       const n = addCards(list);
       if (n) toast(n + (n === 1 ? ' cartão salvo' : ' cartões salvos'));
+      if (wordCount(entry.userText) >= 30) setTimeout(() => extractCards(entry, false), 600);   // texto longo: cria muitos cartões em segundo plano
     }
     renderChat();
     if (hf && data.reply) speak(data.reply, null, () => setTimeout(() => { if (hf && !busy) hfListen(); }, 0));
@@ -1149,6 +1197,7 @@ function onChatClick(e) {
 
   if (act === 'speak') speak(b.dataset.text);
   else if (act === 'speak-slow') speak(b.dataset.text, 0.6);
+  else if (act === 'more-cards') { if (entry) extractCards(entry, true); }
   else if (act === 'toggle-pt') {
     const p = $('[data-role="reply-pt"]', wrap);
     p.hidden = !p.hidden; b.textContent = p.hidden ? 'Traduzir' : 'Esconder';
