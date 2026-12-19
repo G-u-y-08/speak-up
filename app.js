@@ -183,7 +183,7 @@ function tutorSystem() {
     ' "corrected_full": "the learner\'s COMPLETE message with only the mistakes fixed, keeping their own words, order and meaning. Never summarize, shorten or skip anything (empty string only if the message was just a greeting)",',
     ' "natural": "the COMPLETE message rewritten the way a native speaker would naturally say it. Keep every idea and every sentence, in the same order. Never summarize or shorten it: if the learner said 5 sentences, write 5 sentences (empty string only if the message was just a greeting)",',
     ' "natural_pt": "tradução completa em português do Brasil da versão natural",',
-    ' "corrections": [ { "original": "the learner\'s wrong sentence, as they said it", "corrected": "that same sentence fixed", "corrected_pt": "tradução da frase corrigida para português do Brasil", "why": "explicação curta em português do Brasil (1 frase) do que estava errado", "type": "one of: tense, preposition, article, word_choice, word_order, agreement, plural, other" } ],',
+    ' "corrections": [ { "original": "the learner\'s wrong sentence, as they said it", "corrected": "that same sentence fixed, keeping what the learner MEANT (if you cannot tell what they meant, do not guess: put a short question in why)", "corrected_pt": "tradução da frase corrigida para português do Brasil", "native": "how a native speaker would say that same idea, taken from your natural version (the matching part of it, a full sentence)", "native_pt": "tradução natural de native para português do Brasil, pelo sentido e não palavra por palavra", "why": "explicação curta em português do Brasil (1 frase) do que estava errado", "type": "one of: tense, preposition, article, word_choice, word_order, agreement, plural, other" } ],',
     ' "gaps": [ { "pt": "the Portuguese word or phrase the learner used", "en": "the English word or phrase that fits the context", "example": "one short English example sentence", "example_pt": "tradução do exemplo" } ],',
     ' "reply": "your reply in English, 1 to 3 short sentences, reacting to what they said and ending with ONE follow-up question",',
     ' "reply_pt": "tradução em português do Brasil da sua resposta",',
@@ -355,7 +355,7 @@ function normalizeTutor(o) {
   const s = (x) => (x == null ? '' : String(x));
   return {
     corrected_full: s(o.corrected_full),
-    corrections: Array.isArray(o.corrections) ? o.corrections.filter((c) => c && c.corrected).slice(0, 4).map((c) => ({ original: s(c.original), corrected: s(c.corrected), corrected_pt: s(c.corrected_pt), why: s(c.why), type: errType(s(c.type)) })) : [],
+    corrections: Array.isArray(o.corrections) ? o.corrections.filter((c) => c && c.corrected).slice(0, 4).map((c) => ({ original: s(c.original), corrected: s(c.corrected), corrected_pt: s(c.corrected_pt), native: s(c.native), native_pt: s(c.native_pt), why: s(c.why), type: errType(s(c.type)) })) : [],
     gaps: Array.isArray(o.gaps) ? o.gaps.filter((g) => g && g.pt && g.en).slice(0, 4).map((g) => ({ pt: s(g.pt), en: s(g.en), example: s(g.example), example_pt: s(g.example_pt) })) : [],
     natural: s(o.natural), natural_pt: s(o.natural_pt),
     reply: s(o.reply), reply_pt: s(o.reply_pt),
@@ -1002,9 +1002,10 @@ function entryHTML(h, isLast) {
       (c.original ? '<div class="old">' + esc(c.original) + '</div>' : '') +
       '<div class="new">' + esc(c.corrected) + '</div>' +
       (c.corrected_pt ? '<div class="pt">' + esc(c.corrected_pt) + '</div>' : '') +
+      (c.native && norm(c.native) !== norm(c.corrected) ? '<div class="pt"><span class="lab">Natural</span> ' + esc(c.native) + '</div>' : '') +
       (c.why ? '<div class="why">' + esc(c.why) + '</div>' : '') +
-      '<div class="actions"><button class="btn small" data-act="speak" data-text="' + esc(c.corrected) + '">Ouvir</button>' +
-      '<button class="btn small" data-act="save-corr" data-j="' + j + '"' + (savedKey(c.corrected) ? ' disabled>Salvo' : '>Salvar cartão') + '</button></div></div>'
+      '<div class="actions"><button class="btn small" data-act="speak" data-text="' + esc(c.native || c.corrected) + '">Ouvir</button>' +
+      '<button class="btn small" data-act="save-corr" data-j="' + j + '"' + (savedKey(c.native || c.corrected) ? ' disabled>Salvo' : '>Salvar cartão') + '</button></div></div>'
     ).join('') + '</div>';
   } else if (d.natural && !d.corrected_full) {
     html += '<div class="card"><h3>Correções</h3><div class="new">Sem erros. Boa!</div></div>';
@@ -1110,9 +1111,12 @@ async function extractCards(entry, manual) {
   } finally { extracting = false; }
 }
 
+// O cartão de correção usa o jeito natural de dizer (quando a IA deu), porque o texto só corrigido às vezes fica esquisito.
+const corrCard = (c) => ({ en: c.native || c.corrected, pt: c.native ? (c.native_pt || c.corrected_pt) : c.corrected_pt, src: c.original, note: c.why, kind: 'correção' });
+
 function cardsFromTutor(d) {
   return d.gaps.map((g) => ({ en: g.en, pt: g.pt, ex: g.example, ex_pt: g.example_pt, note: 'Você disse "' + g.pt + '" em português.', kind: 'palavra nova' }))
-    .concat(d.corrections.map((c) => ({ en: c.corrected, pt: c.corrected_pt, src: c.original, note: c.why, kind: 'correção' })))
+    .concat(d.corrections.map(corrCard))
     .concat(d.vocab.map((v) => ({ en: v.en, pt: v.pt, ex: v.example, ex_pt: v.example_pt, kind: 'vocabulário' })));
 }
 
@@ -1204,7 +1208,7 @@ function onChatClick(e) {
     p.hidden = !p.hidden; b.textContent = p.hidden ? 'Traduzir' : 'Esconder';
   } else if (act === 'save-corr' && entry) {
     const c = entry.data.corrections[+b.dataset.j];
-    if (addCards([{ en: c.corrected, pt: c.corrected_pt, src: c.original, note: c.why, kind: 'correção' }])) toast('Cartão salvo');
+    if (addCards([corrCard(c)])) toast('Cartão salvo');
     b.disabled = true; b.textContent = 'Salvo';
   } else if (act === 'save-natural' && entry) {
     const d = entry.data;
