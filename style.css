@@ -206,3 +206,8 @@ details.box summary{cursor:pointer}
 .top{flex-wrap:wrap;row-gap:6px}
 .top h1{white-space:nowrap}
 .top .btn{white-space:nowrap}
+
+/* quiz: formas alternativas */
+.alts{margin-top:8px}
+.alt{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0}
+.feedback .pt{margin-top:6px}

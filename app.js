@@ -273,25 +273,26 @@ async function callAI(system, messages, check, opts) {
   if (!list.length) throw new Error('NO_KEY');
   cancelFlag = false;   // um cancelamento antigo não pode derrubar a próxima chamada
   const t0 = Date.now();
+  const budget = (opts && opts.budget) || 90000, tmo = opts && opts.timeout;   // chamadas rápidas (quiz) desistem antes
   let firstErr = null;
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
     for (let t = 0; t < 2; t++) {
       if (cancelFlag) throw new Error('CANCELLED');
       try {
-        const out = await callOne(a.p, a.model, system, messages);
+        const out = await callOne(a.p, a.model, system, messages, tmo);
         if (check && !check(out)) throw new Error('BAD_JSON');
         lastUsed = a.p; lastModel = a.model;
         return out;
       } catch (e) {
         if (String(e && e.message) === 'CANCELLED') throw e;
         if (!firstErr) firstErr = e;
-        if (Date.now() - t0 > 90000) break;
+        if (Date.now() - t0 > budget) break;
         if (t === 0 && retrySame(e)) { say(PROVIDER_NAMES[a.p] + ' está ocupado, tentando de novo...'); await sleep(1500); continue; }
         break;
       }
     }
-    if (Date.now() - t0 > 90000) break;
+    if (Date.now() - t0 > budget) break;
     const nx = list[i + 1];
     if (nx) say(nx.p === a.p ? 'Tentando o modelo reserva...' : 'Trocando para ' + PROVIDER_NAMES[nx.p] + '...');
   }
@@ -305,7 +306,7 @@ function chatUrl(p) {
   return u;
 }
 
-async function callOne(p, model, system, messages) {
+async function callOne(p, model, system, messages, timeoutMs) {
   const key = (settings.keys[p] || '').trim();
   let text = '';
   if (p === 'gemini') {
@@ -315,7 +316,7 @@ async function callOne(p, model, system, messages) {
       contents: messages.map((m) => ({ role: m.role === 'user' ? 'user' : 'model', parts: [{ text: m.content }] })),
       generationConfig: { temperature: 0.7, responseMimeType: 'application/json' }
     };
-    const r = await fetchT(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const r = await fetchT(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, timeoutMs);
     if (!r.ok) throw new Error('HTTP_' + r.status + ': ' + (await errText(r)));
     const d = await r.json();
     const cand = d.candidates && d.candidates[0];
@@ -332,7 +333,7 @@ async function callOne(p, model, system, messages) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
       body: JSON.stringify(body)
-    });
+    }, timeoutMs);
     if (!r.ok) throw new Error('HTTP_' + r.status + ': ' + (await errText(r)));
     const d = await r.json();
     text = (d.choices && d.choices[0] && d.choices[0].message && d.choices[0].message.content) || '';
@@ -1137,7 +1138,7 @@ async function runTutorTurn() {
     if (lu) lu.status = 'ok';
     history.push(entry); saveHistory();
     data.corrections.forEach((c, j) => {
-      if (c.original && c.corrected && norm(c.original) !== norm(c.corrected)) errorsLog.push({ id: entry.id + '-' + j, t: Date.now(), type: c.type, original: c.original, corrected: c.corrected, why: c.why });
+      if (c.original && c.corrected && norm(c.original) !== norm(c.corrected)) errorsLog.push({ id: entry.id + '-' + j, t: Date.now(), type: c.type, original: c.original, corrected: c.corrected, pt: c.corrected_pt, why: c.why });
     });
     saveErrors(); markStudied();
     if (settings.autoSave) {
@@ -1370,6 +1371,13 @@ function lev(a, b) {
 }
 
 function makeLocalQuestion(c, pool) {
+  const q = makeLocalQuestionRaw(c, pool);
+  q.ex = c.ex || ''; q.ex_pt = c.ex_pt || '';
+  if (q.speakQuestion === c.en && q.q === 'Toque em Ouvir') q.tr = c.pt || '';   // ditado: mostra a tradução depois de responder
+  return q;
+}
+
+function makeLocalQuestionRaw(c, pool) {
   const types = ['mc-pt-en', 'mc-en-pt', 'type'];
   const type = types[Math.floor(Math.random() * types.length)];
   if (!c.pt) {
@@ -1410,7 +1418,7 @@ function startErrorQuiz(type) {
   const seen = new Set();
   const list = shuffle(errorsLog.filter((e) => (type === 'all' || errType(e.type) === type) && e.original && e.corrected)).filter((e) => { const k = norm(e.corrected); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 8);
   if (!list.length) { toast('Ainda não há erros desse tipo'); return; }
-  qz = { items: list.map((e) => ({ id: '', kind: 'type', prompt: 'Esta frase tem um erro. Escreva ela corrigida:', q: e.original, answer: e.corrected, explain: e.why, speakAnswer: e.corrected })),
+  qz = { items: list.map((e) => ({ id: '', kind: 'type', prompt: 'Esta frase tem um erro. Escreva ela corrigida:', q: e.original, answer: e.corrected, explain: e.why, tr: e.pt || '', speakAnswer: e.corrected })),
     i: 0, score: 0, missed: [], answered: false, loading: false, title: type === 'all' ? 'Seus erros mais comuns' : 'Seus erros: ' + ERROR_TYPES[type] };
   renderQuiz();
 }
@@ -1425,7 +1433,7 @@ function startLocalQuiz() {
   renderQuiz();
 }
 
-const AI_QUIZ_SYSTEM = () => 'You create English practice quizzes for a Brazilian Portuguese speaker (level ' + settings.level + '). Respond with ONLY a JSON object: {"questions":[{"sentence":"an English sentence with exactly one blank written as ____","options":["A","B","C","D"],"answer":0,"explain_pt":"explicação curta em português do Brasil"}]}. "answer" is the 0-based index of the correct option. Exactly one option must be correct; wrong options must be plausible (same word type, tempting mistakes).';
+const AI_QUIZ_SYSTEM = () => 'You create English practice quizzes for a Brazilian Portuguese speaker (level ' + settings.level + '). Respond with ONLY a JSON object: {"questions":[{"sentence":"an English sentence with exactly one blank written as ____","options":["A","B","C","D"],"answer":0,"sentence_pt":"tradução natural da frase completa para português do Brasil, com a resposta certa no lugar da lacuna","explain_pt":"explicação curta em português do Brasil"}]}. "answer" is the 0-based index of the correct option. Exactly one option must be correct; wrong options must be plausible (same word type, tempting mistakes).';
 
 // Pede perguntas de lacuna à IA e abre o quiz. Serve para o quiz geral e para o treino por tipo de erro.
 async function runAIQuiz(user, title) {
@@ -1437,7 +1445,7 @@ async function runAIQuiz(user, title) {
     if (!qs.length) throw new Error('BAD_JSON');
     const items = qs.slice(0, 8).map((q) => {
       const right = String(q.options[q.answer]);
-      return { kind: 'mc', prompt: 'Complete a frase:', q: String(q.sentence), options: shuffle(Array.from(new Set(q.options.map(String)))), answer: right, explain: String(q.explain_pt || ''), speakAnswer: String(q.sentence).replace('____', right) };
+      return { kind: 'mc', prompt: 'Complete a frase:', q: String(q.sentence), options: shuffle(Array.from(new Set(q.options.map(String)))), answer: right, explain: String(q.explain_pt || ''), tr: String(q.sentence_pt || ''), speakAnswer: String(q.sentence).replace('____', right) };
     });
     qz = { items, i: 0, score: 0, missed: [], answered: false, loading: false, title };
   } catch (e) {
@@ -1492,11 +1500,12 @@ function renderQuiz() {
   if (q.kind === 'mc') {
     body += q.options.map((o, k) => '<button class="opt" data-opt="' + k + '"' + (qz.answered ? ' disabled' : '') + '>' + esc(o) + '</button>').join('');
   } else {
-    body += '<input class="typed" id="typed" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Digite a frase em inglês"' + (qz.answered ? ' disabled' : '') + '>' +
-      (qz.answered ? '' : '<button class="btn primary" style="width:100%" id="check">Conferir</button>');
+    body += '<input class="typed" id="typed" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Digite a frase em inglês"' + (qz.answered || qz.judging ? ' disabled' : '') + '>' +
+      (qz.answered || qz.judging ? '' : '<button class="btn primary" style="width:100%" id="check">Conferir</button>');
   }
-  body += '<div id="fb"></div>';
+  body += '<div id="fb">' + (qz.judging ? '<div class="thinking" style="margin:12px 0"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="muted small">Conferindo com a IA... (aceito frases diferentes, se estiverem certas)</span></div>' : '') + '</div>';
   el.innerHTML = body;
+  if (qz.judging) { const t = $('#typed'); if (t) t.value = qz.judgingText || ''; }
   if (qz.answered && qz.last) paintFeedback(qz.last);
 }
 
@@ -1529,15 +1538,51 @@ function paintFeedback(f) {
   let detail = '';
   if (!f.ok || f.close) detail = compareHTML(q, f.chosen);
   else detail = '<div style="margin-top:4px">' + (String(q.q).includes('____') ? fillBlank(q.q, q.answer, 'dg') : '<span class="dg">' + esc(q.answer) + '</span>') + '</div>';
-  $('#fb').innerHTML = '<div class="feedback ' + (f.ok ? 'ok' : 'no') + '"><b>' + (f.ok ? (f.close ? 'Certo (quase, confira a grafia)' : 'Correto!') : 'Não foi dessa vez') + '</b>' +
-    detail +
-    (q.explain ? '<div class="why">' + esc(q.explain) + '</div>' : '') +
-    '<div class="actions"><button class="btn small" data-act="speak" data-text="' + esc(q.speakAnswer || q.answer) + '">Ouvir</button></div></div>' +
+  const ai = f.ai || null;
+  const title = ai && ai.verdict === 'correct' && !f.close && norm(f.chosen) !== norm(q.answer) ? 'Correto! Sua frase é diferente da resposta, mas está certa'
+    : ai && ai.verdict === 'almost' ? 'Quase! A ideia está certa, mas tem um errinho'
+    : f.ok ? (f.close ? 'Certo (quase, confira a grafia)' : 'Correto!') : 'Não foi dessa vez';
+  let aiHTML = '';
+  if (ai) {
+    if (ai.comment) aiHTML += '<div class="why">' + esc(ai.comment) + '</div>';
+    if (ai.verdict === 'almost' && ai.fixed) aiHTML += '<div class="cmp"><span class="lab">Sua frase</span> ' + diffHTML(ai.fixed, f.chosen).b.replace(/class="dg"/g, 'class="dr"') + '<br><span class="lab">Corrigida</span> ' + diffHTML(f.chosen, ai.fixed).b + '</div>';
+  }
+  const alts = f.alts && f.alts.length ? '<div class="alts"><span class="lab">Outras formas de dizer</span>' + f.alts.map((a) => '<div class="alt"><span>' + esc(a.en) + '</span>' + (a.pt ? '<span class="muted small"> ' + esc(a.pt) + '</span>' : '') + ' <button class="btn small" data-act="speak" data-text="' + esc(a.en) + '">Ouvir</button></div>').join('') + '</div>' : '';
+  const ctx = (q.tr ? '<div class="pt"><span class="lab">Tradução</span> ' + esc(q.tr) + '</div>' : '') +
+    (q.ex ? '<div class="pt"><span class="lab">Exemplo</span> ' + esc(q.ex) + (q.ex_pt ? '<br><span class="muted">' + esc(q.ex_pt) + '</span>' : '') + '</div>' : '');
+  const canAlts = q.kind === 'type' && q.q !== 'Toque em Ouvir' && hasAnyKey() && !(f.alts && f.alts.length);
+  $('#fb').innerHTML = '<div class="feedback ' + (f.ok ? 'ok' : 'no') + '"><b>' + title + '</b>' +
+    detail + aiHTML + ctx +
+    (q.explain ? '<div class="why">' + esc(q.explain) + '</div>' : '') + alts +
+    '<div class="actions"><button class="btn small" data-act="speak" data-text="' + esc(q.speakAnswer || q.answer) + '">Ouvir</button>' +
+    (canAlts ? '<button class="btn small" id="qAlts"' + (qz.loadingAlts ? ' disabled>Buscando...' : '>Outras formas de dizer') + '</button>' : '') + '</div></div>' +
     '<button class="btn primary" style="width:100%;margin-top:6px" id="qNext">' + (qz.i + 1 >= qz.items.length ? 'Ver resultado' : 'Próxima') + '</button>';
 }
 
-function answerQuiz(chosen) {
-  if (qz.answered) return;
+const hasAnyKey = () => ['gemini', 'groq', 'custom'].some((p) => hasKey(p));
+
+function finishAnswer(q, ok, close, chosen, extra) {
+  qz.answered = true; qz.judging = false; markStudied();
+  qz.last = Object.assign({ ok, close, chosen }, extra || {});
+  if (ok) qz.score++;
+  else {
+    qz.missed.push(Object.assign({}, q, { chosen, explain: (extra && extra.ai && extra.ai.comment) || q.explain }));
+    const almost = extra && extra.ai && extra.ai.verdict === 'almost';
+    const c = !almost && q.id && cards.find((x) => x.id === q.id);
+    if (c && c.due > Date.now()) { c.due = Date.now(); saveCards(); }
+  }
+  renderQuiz();
+}
+
+// Frase digitada que não bate com a do cartão: a IA confere se ela está certa de outro jeito.
+async function judgeTyped(q, chosen) {
+  const sys = 'You grade a Brazilian Portuguese speaker\'s English answer in a quiz. Decide by MEANING, not by exact wording. "correct" = natural, grammatical English that says the same thing as the target, even with different words or structure. "almost" = same meaning, but with a grammar, tense, word-form or spelling mistake. "wrong" = different meaning or not understandable. Respond with ONLY JSON: {"verdict":"correct|almost|wrong","fixed":"the learner\'s sentence minimally corrected (only when almost)","comment":"one short sentence in Brazilian Portuguese naming the exact mistake or confirming why it works","alternatives":[{"en":"another natural way to say the target meaning","pt":"tradução em português"}]} with 3 different alternatives.';
+  const user = JSON.stringify({ task: q.prompt, meaning_in_portuguese_or_sentence: q.q, target_answer: q.answer, learner_answer: chosen });
+  return callAI(sys, [{ role: 'user', content: user }], (o) => o && ['correct', 'almost', 'wrong'].includes(o.verdict), { quiet: true, budget: 15000, timeout: 20000 });
+}
+
+async function answerQuiz(chosen) {
+  if (qz.answered || qz.judging) return;
   const q = qz.items[qz.i];
   let ok = false, close = false;
   if (q.kind === 'mc') ok = chosen === q.answer;
@@ -1546,15 +1591,35 @@ function answerQuiz(chosen) {
     ok = a === b;
     if (!ok && a && b.length > 6 && lev(a, b) <= 1) { ok = true; close = true; }
   }
-  qz.answered = true; markStudied();
-  qz.last = { ok, close, chosen };
-  if (ok) qz.score++;
-  else {
-    qz.missed.push(Object.assign({}, q, { chosen }));
-    const c = q.id && cards.find((x) => x.id === q.id);
-    if (c && c.due > Date.now()) { c.due = Date.now(); saveCards(); }
+  const dictation = q.kind === 'type' && q.q === 'Toque em Ouvir';
+  if (q.kind === 'type' && !ok && !dictation && hasAnyKey()) {
+    qz.judging = true; qz.judgingText = chosen; renderQuiz();
+    try {
+      const r = await judgeTyped(q, chosen);
+      if (qz.items[qz.i] !== q || qz.answered) return;
+      const S = (x) => String(x == null ? '' : x).trim();
+      const ai = { verdict: r.verdict, fixed: S(r.fixed), comment: S(r.comment) };
+      const alts = Array.isArray(r.alternatives) ? r.alternatives.filter((x) => x && S(x.en)).slice(0, 3).map((x) => ({ en: S(x.en), pt: S(x.pt) })) : [];
+      return finishAnswer(q, r.verdict === 'correct', false, chosen, { ai, alts });
+    } catch (e) {
+      if (qz.items[qz.i] !== q || qz.answered) return;
+      toast('Não consegui conferir com a IA; usei só a comparação simples.');
+    }
   }
-  renderQuiz();
+  finishAnswer(q, ok, close, chosen);
+}
+
+async function fetchAlts() {
+  const q = qz.items[qz.i];
+  if (!q || !qz.last || qz.loadingAlts) return;
+  qz.loadingAlts = true; paintFeedback(qz.last);
+  try {
+    const sys = 'You give natural alternative ways to say an English sentence. Respond with ONLY JSON: {"alternatives":[{"en":"","pt":"tradução em português do Brasil"}]} with 3 different, natural alternatives that keep the same meaning (different words or structure).';
+    const r = await callAI(sys, [{ role: 'user', content: q.answer }], (o) => o && Array.isArray(o.alternatives) && o.alternatives.length, { quiet: true });
+    qz.last.alts = r.alternatives.filter((x) => x && x.en).slice(0, 3).map((x) => ({ en: String(x.en).trim(), pt: String(x.pt || '').trim() }));
+  } catch (e) { toast(friendlyError(e)); }
+  qz.loadingAlts = false;
+  if (qz.items[qz.i] === q && qz.last) paintFeedback(qz.last);
 }
 
 function onQuizClick(e) {
@@ -1569,6 +1634,7 @@ function onQuizClick(e) {
   if (t.closest('#qAI')) return startAIQuiz();
   if (t.closest('#qExit')) { qz = { items: [], i: 0, score: 0, missed: [], answered: false, loading: false, title: '' }; renderQuiz(); return; }
   if (t.closest('#qNext')) { qz.i++; qz.answered = false; qz.last = null; renderQuiz(); return; }
+  if (t.closest('#qAlts')) return fetchAlts();
   if (t.closest('#check')) { const v = $('#typed').value.trim(); if (v) answerQuiz(v); return; }
   const o = t.closest('[data-opt]');
   if (o && !qz.answered) answerQuiz(qz.items[qz.i].options[+o.dataset.opt]);
