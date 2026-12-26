@@ -1356,7 +1356,27 @@ function onChatClick(e) {
 
 /* ---------------- Revisão (flashcards) ---------------- */
 
-let rv = { active: false, queue: [], extra: false, mode: LS.get('su_mode', 'pt-en'), revealed: false, total: 0, done: 0, graded: 0 };
+let rv = { active: false, queue: [], extra: false, mode: LS.get('su_mode', 'mix'), revealed: false, total: 0, done: 0, graded: 0, types: {}, lastType: '', typed: '' };
+if (!LS.get('su_mode_v2', false)) { rv.mode = 'mix'; LS.set('su_mode', 'mix'); LS.set('su_mode_v2', true); }   // uma vez: passa para o modo Misturado
+if (!['mix', 'pt-en', 'en-pt', 'listen'].includes(rv.mode)) rv.mode = 'mix';
+
+// Tipos de exercício do modo Misturado
+function clozeText(c) {
+  const i = String(c.ex || '').toLowerCase().indexOf(String(c.en || '').toLowerCase());
+  return i < 0 ? '' : c.ex.slice(0, i) + '____' + c.ex.slice(i + c.en.length);
+}
+function rvType(c) {
+  if (rv.mode !== 'mix') return rv.mode;
+  if (rv.types[c.id]) return rv.types[c.id];
+  const w = [['pt-en', 2], ['en-pt', 2], ['listen', 1]];
+  if (c.pt) w.push(['type', 2]);
+  if (c.ex && c.en.length >= 3 && wordCount(c.en) <= 5 && clozeText(c)) w.push(['cloze', 2]);
+  const f = formsParse(c.forms);
+  if (f && f.type.indexOf('verbo') === 0 && f.list.length >= 3) w.push(['forms', 2]);
+  const opts = w.filter((x) => x[0] !== rv.lastType);
+  const pool = (opts.length ? opts : w).flatMap((x) => Array(x[1]).fill(x[0]));
+  return (rv.types[c.id] = pool[Math.floor(Math.random() * pool.length)]);
+}
 
 function renderReview() {
   const el = $('#reviewBody');
@@ -1368,8 +1388,8 @@ function renderReview() {
       '<div class="stat"><b>' + learned + '</b><span class="muted small">dominados</span></div>' +
       '<div class="stat"><b>' + streakDays() + '</b><span class="muted small">dias seguidos</span></div></div>' +
       '<h3>Modo</h3><div class="seg" id="modeSeg">' +
-      [['pt-en', 'Português para inglês'], ['en-pt', 'Inglês para português'], ['listen', 'Só áudio']].map((m) => '<button data-mode="' + m[0] + '" class="' + (rv.mode === m[0] ? 'active' : '') + '">' + m[1] + '</button>').join('') + '</div>' +
-      '<p class="muted small" style="margin-top:2px">' + ({ 'pt-en': 'Veja em português e tente dizer em inglês em voz alta antes de virar.', 'en-pt': 'Veja o inglês e lembre o significado.', listen: 'Ouça a frase e tente entender antes de virar.' })[rv.mode] + '</p>' +
+      [['mix', 'Misturado'], ['pt-en', 'Português para inglês'], ['en-pt', 'Inglês para português'], ['listen', 'Só áudio']].map((m) => '<button data-mode="' + m[0] + '" class="' + (rv.mode === m[0] ? 'active' : '') + '">' + m[1] + '</button>').join('') + '</div>' +
+      '<p class="muted small" style="margin-top:2px">' + ({ mix: 'Cada cartão aparece de um jeito diferente: tradução, escrever, ouvir, completar a frase e formas do verbo. A ordem também é aleatória.', 'pt-en': 'Veja em português e tente dizer em inglês em voz alta antes de virar.', 'en-pt': 'Veja o inglês e lembre o significado.', listen: 'Ouça a frase e tente entender antes de virar.' })[rv.mode] + '</p>' +
       (cards.length === 0
         ? '<div class="box">Ainda não tem cartões. Converse na aba Conversa e os cartões aparecem aqui.</div>'
         : '<div class="row" style="margin-top:14px"><button class="btn primary grow" id="startReview"' + (due ? '' : ' disabled') + '>Revisar agora (' + due + ')</button></div>' +
@@ -1389,12 +1409,26 @@ function renderReview() {
   const pct = rv.total ? Math.round((rv.done / rv.total) * 100) : 0;
   let front = '', back = '';
   const speakBtn = '<button class="btn small" data-act="speak" data-text="' + esc(c.en) + '">Ouvir</button><button class="btn small" data-act="speak-slow" data-text="' + esc(c.en) + '">Devagar</button><button class="btn small" data-act="shadow" data-text="' + esc(c.en) + '">Repetir</button>';
-  if (rv.mode === 'pt-en') {
+  const ty = rvType(c);
+  if (ty === 'pt-en') {
     front = '<div class="tag">Como se diz em inglês?</div><div class="big">' + esc(c.pt || c.en) + '</div>';
     back = '<hr><div class="big" style="color:var(--good)">' + esc(c.en) + '</div><div class="row">' + speakBtn + '</div>';
-  } else if (rv.mode === 'en-pt') {
+  } else if (ty === 'en-pt') {
     front = '<div class="tag">O que significa?</div><div class="big">' + esc(c.en) + '</div><div class="row">' + speakBtn + '</div>';
     back = '<hr><div class="big" style="color:var(--good)">' + esc(c.pt || '(sem tradução)') + '</div>';
+  } else if (ty === 'type') {
+    front = '<div class="tag">Escreva em inglês</div><div class="big">' + esc(c.pt) + '</div>' +
+      (rv.revealed ? '' : '<input class="field" id="rvTyped" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Digite aqui e toque em Conferir" style="margin-top:12px">');
+    const df = rv.revealed ? diffHTML(rv.typed || '', c.en) : null;
+    back = '<hr>' + (df ? (norm(rv.typed) === norm(c.en) ? '<div class="why" style="color:var(--good)">Certo!</div>' : '<div class="pt"><span class="lab">Você escreveu</span> ' + (rv.typed ? df.a : '(nada)') + '</div>') : '') +
+      '<div class="big" style="color:var(--good)">' + esc(c.en) + '</div><div class="row">' + speakBtn + '</div>';
+  } else if (ty === 'cloze') {
+    front = '<div class="tag">Complete a frase</div><div class="big">' + esc(clozeText(c)) + '</div>' + (c.ex_pt ? '<div class="pt">' + esc(c.ex_pt) + '</div>' : '') + (c.pt ? '<div class="pt"><span class="lab">Dica</span> ' + esc(c.pt) + '</div>' : '');
+    back = '<hr><div class="big" style="color:var(--good)">' + esc(c.en) + '</div><div class="row">' + speakBtn + '</div>';
+  } else if (ty === 'forms') {
+    const f = formsParse(c.forms);
+    front = '<div class="tag">Passado e particípio de</div><div class="big">' + esc(f ? f.list[0] : c.en) + '</div>' + (c.pt ? '<div class="pt">' + esc(c.pt) + '</div>' : '');
+    back = '<hr>' + formsHTML(c.forms);
   } else {
     front = '<div class="tag">Ouça e tente entender</div><div class="row">' + speakBtn + '</div>';
     back = '<hr><div class="big">' + esc(c.en) + '</div><div class="pt">' + esc(c.pt) + '</div>';
@@ -1410,24 +1444,26 @@ function renderReview() {
     '<div class="row" style="margin-top:14px"><button class="btn small" id="endReview">Encerrar sessão</button>' +
     '<button class="btn small" data-rvedit="' + c.id + '">Editar</button><button class="btn small danger" data-rvdel="' + c.id + '">Apagar</button></div>';
 
-  if (!rv.revealed && rv.mode === 'listen') speak(c.en);
+  if (!rv.revealed && ty === 'listen') speak(c.en);
+  if (!rv.revealed && ty === 'type') { const ti = $('#rvTyped'); if (ti) ti.focus(); }
 }
 
 function startReview(extra) {
   let q;
   if (extra) q = shuffle(cards).slice(0, 10).map((c) => c.id);
-  else q = dueCards().slice(0, 30).map((c) => c.id);
+  else q = shuffle(dueCards().slice(0, 30)).map((c) => c.id);   // os 30 mais atrasados, em ordem aleatória
   if (!q.length) return;
-  rv = Object.assign(rv, { active: true, queue: q, extra: !!extra, revealed: false, total: q.length, done: 0 });
+  rv = Object.assign(rv, { active: true, queue: q, extra: !!extra, revealed: false, total: q.length, done: 0, types: {}, lastType: '', typed: '' });
   renderReview();
 }
 
 function gradeCard(g) {
   const id = rv.queue.shift();
   const c = cards.find((x) => x.id === id);
+  rv.lastType = rv.types[id] || ''; delete rv.types[id]; rv.typed = '';
   markStudied();
   if (c && !rv.extra) { Object.assign(c, schedule(c, g)); saveCards(); }
-  if (g === 0) { rv.queue.push(id); } else { rv.done++; }
+  if (g === 0) { const at = Math.min(rv.queue.length, 2 + Math.floor(Math.random() * 3)); rv.queue.splice(at, 0, id); } else { rv.done++; }
   if (g === 0 && rv.queue.length === 1) { /* único restante: segue direto */ }
   rv.revealed = false;
   renderReview();
@@ -1455,8 +1491,10 @@ function onReviewClick(e) {
   if (t.closest('#startExtra')) return startReview(true);
   if (t.closest('#endReview')) { rv.active = false; renderReview(); updateBadge(); return; }
   if (t.closest('#reveal')) {
+    const ti = $('#rvTyped'); rv.typed = ti ? ti.value.trim() : '';
+    const c0 = cards.find((x) => x.id === rv.queue[0]);
     rv.revealed = true; renderReview();
-    if (rv.mode === 'pt-en') { const c = cards.find((x) => x.id === rv.queue[0]); if (c) speak(c.en); }
+    if (c0 && ['pt-en', 'type', 'cloze'].includes(rvType(c0))) speak(c0.en);
     return;
   }
   const g = t.closest('[data-grade]');
@@ -2245,6 +2283,7 @@ function init() {
     onChatClick(e);
   });
   $('#reviewBody').addEventListener('click', onReviewClick);
+  $('#reviewBody').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'rvTyped') { e.preventDefault(); const b = $('#reveal'); if (b) b.click(); } });
   $('#quizBody').addEventListener('click', onQuizClick);
   $('#quizBody').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'typed') { const v = e.target.value.trim(); if (v && !qz.answered) answerQuiz(v); } });
   $('#cardsBody').addEventListener('click', onCardsClick);
