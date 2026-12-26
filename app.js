@@ -1193,7 +1193,7 @@ function parseWordList(text) {
 
 const BULK_SYSTEM = () => [
   'You are a bilingual dictionary and flashcard maker for a Brazilian Portuguese speaker (medical student, English level ' + settings.level + ') who reads manga, manhwa and manhua translated into English, and also novels and games. He sends a list of words and expressions he found.',
-  'Return exactly ONE card per item, in the same order. Never skip an item and never merge two items.',
+  'Return exactly ONE card per item, in the same order. Never skip an item and never merge two items. An item may be a plain string or an object {"item":"","given":""}; "given" is a note the learner already has about it (a meaning or explanation): use it to pick the right sense, and keep it consistent with your "pt".',
   'If the item is English (a word, phrasal verb, idiom, slang, honorific, cultivation or fantasy term...): "en" is the item (fix an obvious typo, keep it lowercase unless it is a proper noun); "pt" is its 1 to 3 most common meanings in Brazilian Portuguese, most common first, separated by "; ", preferring the meaning used in stories and dialogue, short; "ex" is one natural example sentence in the style of a line from a manga or novel (short); "ex_pt" is its natural Brazilian Portuguese translation; "note" is one short sentence in Portuguese about nuance, register (formal, slang, rude, archaic) or a common confusion, or empty if there is nothing useful.',
   'If the item is Portuguese: "pt" is the item, "en" is the most natural English equivalent, with example and note as above.',
   'If an item is ambiguous, give the most common meaning and mention the other one in "note". If you truly do not know it, still return the card with your best guess and say in "note" that you are not sure.',
@@ -1739,12 +1739,113 @@ function editFormHTML(c) {
     '</div></div>';
 }
 
+/* ---------------- Importar histórico de palavras (colar texto) ---------------- */
+
+const IMPORT_MAX = 400, IMPORT_CHARS = 6000;
+let imp = { open: false, text: '', busy: false, cancel: false, msg: '' };
+
+const IMPORT_SYSTEM = () => [
+  'The text below was copied from the history of a tutor chat where an English learner (Brazilian, reads manga, manhwa and manhua in English) saved words and expressions he found. It may contain the learner\'s lines, the tutor\'s explanations, numbering, bullets, meanings in Portuguese or English, and example sentences.',
+  'Extract EVERY word, phrasal verb, idiom or expression the learner wanted to learn: the items he asked about or saved, in the order they appear. Do not include the tutor\'s extra synonyms or related words, greetings, chatter, grammar explanations or example sentences (unless the item itself is a whole-sentence expression).',
+  '"item" is the word or expression written cleanly (fix an obvious typo, drop numbering and bullets). "given" is the meaning or explanation that came with that item in the text, short, in its original language, or empty if there is none. No duplicates.',
+  'Respond with ONLY JSON: {"items":[{"item":"","given":""}]}'
+].join('\n');
+
+// Texto que já é só uma lista (uma palavra ou expressão por linha, ou separadas por vírgula): não precisa de IA para separar.
+function cleanImportList(text) {
+  const parts = String(text).split(/[\n,;]+/).map((x) => x.replace(/^\s*(?:[-–•*]|\d+[.)])\s*/, '').trim()).filter(Boolean);
+  if (parts.length < 2) return null;
+  if (!parts.every((x) => wordCount(x) <= 5 && x.length <= 48 && !/[:=()—–.?!]|\s-\s/.test(x))) return null;
+  return parts.map((x) => ({ item: x, given: '' }));
+}
+
+function chunkText(text, size) {
+  const out = []; let cur = '';
+  String(text).split('\n').forEach((line) => {
+    while (line.length > size) { if (cur) { out.push(cur); cur = ''; } out.push(line.slice(0, size)); line = line.slice(size); }
+    if ((cur + '\n' + line).length > size && cur) { out.push(cur); cur = line; } else cur = cur ? cur + '\n' + line : line;
+  });
+  if (cur.trim()) out.push(cur);
+  return out;
+}
+
+function impStatus(msg) { imp.msg = msg; if (currentTab === 'cards') renderCards(); }
+
+async function runImport(text) {
+  if (imp.busy) return;
+  if (busy) { toast('Aguarde a conversa terminar'); return; }
+  imp.busy = true; imp.cancel = false; cancelFlag = false;
+  const S = (x) => String(x == null ? '' : x).trim();
+  let wl = null;
+  try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { wl = l; if (!imp.busy) l.release(); }).catch(() => {}); } catch (e) { /* ignore */ }
+  let made = 0, existed = 0, missing = [], stoppedBy = null;
+  try {
+    // 1) separar as palavras
+    let items = cleanImportList(text);
+    if (!items) {
+      items = [];
+      const parts = chunkText(text, IMPORT_CHARS);
+      for (let i = 0; i < parts.length; i++) {
+        if (imp.cancel) throw new Error('CANCELLED');
+        impStatus('Lendo o texto... parte ' + (i + 1) + ' de ' + parts.length);
+        const raw = await callAI(IMPORT_SYSTEM(), [{ role: 'user', content: parts[i] }], (o) => o && Array.isArray(o.items), { quiet: true, budget: 80000, timeout: 60000 });
+        raw.items.forEach((x) => { const it = S(x && x.item); if (it && it.length <= 60) items.push({ item: it, given: S(x.given) }); });
+      }
+    }
+    const seen = new Set(), todo = [];
+    items.forEach((x) => { const k = norm(x.item); if (!k || seen.has(k)) return; seen.add(k); todo.push(x); });
+    if (!todo.length) throw new Error('NO_ITEMS');
+    const have = new Set(cards.map((c) => norm(c.en)));
+    const fresh = todo.filter((x) => !have.has(norm(x.item))).slice(0, IMPORT_MAX);
+    existed = todo.length - fresh.length;
+    // 2) criar os cartões em lotes
+    for (let i = 0; i < fresh.length; i += BULK_CHUNK) {
+      if (imp.cancel) throw new Error('CANCELLED');
+      const chunk = fresh.slice(i, i + BULK_CHUNK);
+      impStatus('Criando cartões... ' + Math.min(i + BULK_CHUNK, fresh.length) + ' de ' + fresh.length);
+      try {
+        const payload = chunk.map((x) => x.given ? { item: x.item, given: x.given } : x.item);
+        const raw = await callAI(BULK_SYSTEM(), [{ role: 'user', content: JSON.stringify({ items: payload }) }], (o) => o && Array.isArray(o.cards) && o.cards.length > 0, { quiet: true, budget: 80000, timeout: 60000 });
+        const list = raw.cards.filter((c) => c && S(c.en) && S(c.pt) && S(c.en).length <= 120)
+          .map((c) => ({ en: S(c.en), pt: S(c.pt), ex: S(c.ex), ex_pt: S(c.ex_pt), note: S(c.note), kind: 'vocabulário' }));
+        made += addCards(list);
+        const got = new Set(raw.cards.map((c) => norm(S(c && c.item)))); const got2 = new Set(list.map((c) => norm(c.en)));
+        chunk.forEach((x) => { if (!got.has(norm(x.item)) && !got2.has(norm(x.item))) missing.push(x.item); });
+      } catch (e) {
+        if (String(e && e.message) === 'CANCELLED') throw e;
+        stoppedBy = e; missing = missing.concat(fresh.slice(i).map((x) => x.item)); break;
+      }
+      if (i + BULK_CHUNK < fresh.length) await sleep(1000);
+    }
+    if (made) markStudied();
+    imp.text = stoppedBy || missing.length ? missing.join('\n') : '';
+    const parts2 = [made + (made === 1 ? ' cartão criado' : ' cartões criados')];
+    if (existed) parts2.push(existed + ' já existiam');
+    if (missing.length) parts2.push(missing.length + ' ficaram de fora e continuam na caixa para você tentar de novo');
+    imp.msg = parts2.join('. ') + '.';
+    if (stoppedBy) imp.msg += ' Parei por um erro: ' + friendlyError(stoppedBy);
+  } catch (e) {
+    const m = String(e && e.message);
+    imp.msg = (made ? made + ' cartões criados antes de parar. ' : '') + (m === 'CANCELLED' ? 'Importação cancelada.' : m === 'NO_ITEMS' ? 'Não achei palavras nesse texto.' : friendlyError(e));
+  } finally {
+    imp.busy = false;
+    if (wl) { try { wl.release(); } catch (e) { /* ignore */ } }
+    toast(imp.msg.split('.')[0]);
+    if (currentTab === 'cards') renderCards();
+  }
+}
+
 function renderCards() {
   const el = $('#cardsBody');
   const f = fold(cardFilter).trim();
   const list = cards.slice().sort((a, b) => b.created - a.created).filter((c) => !f || c.id === editId || fold(c.en).includes(f) || fold(c.pt).includes(f) || fold(c.note).includes(f));
   el.innerHTML = '<h2>Meus cartões</h2>' +
     '<input class="field" id="cardSearch" placeholder="Buscar..." value="' + esc(cardFilter) + '">' +
+    '<details class="box" id="impBox"' + (imp.open || imp.busy ? ' open' : '') + '><summary>Importar muitas palavras (colar texto)</summary>' +
+    '<p class="muted small" style="margin:8px 0">Cole uma lista de palavras e expressões, ou o histórico inteiro de outro tutor. A IA separa tudo e cria um cartão para cada uma, com significado, exemplo e nota. Até ' + IMPORT_MAX + ' por vez.</p>' +
+    '<textarea class="field" id="impText" rows="6" placeholder="cunning&#10;run out of&#10;gullible..."' + (imp.busy ? ' disabled' : '') + '>' + esc(imp.text) + '</textarea>' +
+    '<div class="row" style="margin-top:10px">' + (imp.busy ? '<button class="btn danger" id="impCancel">Cancelar</button>' : '<button class="btn primary" id="impGo">Importar</button>') + '</div>' +
+    (imp.msg ? '<p class="small" id="impMsg" style="margin:8px 0 0">' + esc(imp.msg) + '</p>' : '') + '</details>' +
     '<details class="box"><summary>Adicionar cartão manualmente</summary>' +
     '<label class="lbl">Inglês</label><input class="field" id="newEn" placeholder="e.g. I woke up late">' +
     '<label class="lbl">Português (deixe vazio para a IA traduzir)</label><input class="field" id="newPt" placeholder="Acordei tarde">' +
@@ -1811,6 +1912,13 @@ async function onCardsClick(e) {
     }
     return;
   }
+  if (t.closest('#impGo')) {
+    const txt = $('#impText').value.trim();
+    if (!txt) { toast('Cole o texto primeiro'); return; }
+    imp.text = txt; imp.open = true; imp.msg = '';
+    runImport(txt); renderCards(); return;
+  }
+  if (t.closest('#impCancel')) { imp.cancel = true; cancelRequests(); return; }
   if (t.closest('#addCard')) {
     const en = $('#newEn').value.trim();
     let pt = $('#newPt').value.trim();
@@ -1977,7 +2085,8 @@ function init() {
   $('#quizBody').addEventListener('click', onQuizClick);
   $('#quizBody').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'typed') { const v = e.target.value.trim(); if (v && !qz.answered) answerQuiz(v); } });
   $('#cardsBody').addEventListener('click', onCardsClick);
-  $('#cardsBody').addEventListener('input', (e) => { if (e.target.id === 'cardSearch') { cardFilter = e.target.value; renderCards(); } });
+  $('#cardsBody').addEventListener('input', (e) => { if (e.target.id === 'cardSearch') { cardFilter = e.target.value; renderCards(); } else if (e.target.id === 'impText') imp.text = e.target.value; });
+  $('#cardsBody').addEventListener('toggle', (e) => { if (e.target.id === 'impBox') imp.open = e.target.open; }, true);
   ['click', 'change', 'input'].forEach((ev) => $('#settingsBody').addEventListener(ev, onSettingsEvent));
 
   $('#hfBtn').addEventListener('click', () => setHF(!hf));
