@@ -1174,7 +1174,7 @@ async function runTutorTurn() {
 
 /* ---------------- Lista de palavras soltas (mangá, manhwa, etc.) ---------------- */
 
-const BULK_MAX = 60, BULK_CHUNK = 15;
+const BULK_MAX = 150, BULK_CHUNK = 15;
 
 // Reconhece uma lista: uma palavra ou expressão por linha, ou separadas por vírgula/ponto e vírgula.
 function parseWordList(text) {
@@ -1182,10 +1182,13 @@ function parseWordList(text) {
   const prefixed = /^\s*(palavras?|words?|lista|vocab)\s*:/i.test(t);
   t = t.replace(/^\s*(palavras?|words?|lista|vocab)\s*:\s*/i, '');
   const lines = t.split(/\n+/).filter((x) => x.trim());
-  const parts = t.split(/[\n,;]+|\s+[\/|]\s+|\s[-–•]\s/)
-    .map((x) => x.replace(/^\s*(?:[-–•*]|\d+[.)])\s*/, '').replace(/[.]+$/, '').trim()).filter(Boolean);
+  const parts = t.split(lines.length >= 3 ? /\n+|;+|\s+[\/|]\s+/ : /[\n,;]+|\s+[\/|]\s+|\s[-–•]\s/)
+    .map((x) => x.replace(/^\s*(?:[-–•*]|\d+[.)])\s*/, '').replace(/[.?!]+$/, '').trim()).filter(Boolean);
   if (parts.length < (prefixed ? 2 : (lines.length >= 3 ? 3 : 5))) return null;
-  if (!parts.every((x) => wordCount(x) <= 4 && x.length <= 40 && !/[.?!]/.test(x))) return null;
+  const good = (x) => wordCount(x) <= (lines.length >= 3 ? 6 : 4) && x.length <= 60 && !/[.?!]/.test(x);
+  const bad = parts.filter((x) => !good(x)).length;
+  if (bad > (lines.length >= 3 ? Math.floor(parts.length * 0.15) : 0)) return null;
+  parts.splice(0, parts.length, ...parts.filter(good));
   const seen = new Set(), out = [];
   parts.forEach((x) => { const k = norm(x); if (k && !seen.has(k)) { seen.add(k); out.push(x); } });
   return out.length >= 2 ? out : null;
