@@ -1451,7 +1451,7 @@ function renderReview() {
 function startReview(extra) {
   let q;
   if (extra) q = shuffle(cards).slice(0, 10).map((c) => c.id);
-  else q = shuffle(dueCards().slice(0, 30)).map((c) => c.id);   // os 30 mais atrasados, em ordem aleatória
+  else q = shuffle(dueCards()).slice(0, 30).map((c) => c.id);   // 30 sorteados entre TODOS os vencidos
   if (!q.length) return;
   rv = Object.assign(rv, { active: true, queue: q, extra: !!extra, revealed: false, total: q.length, done: 0, types: {}, lastType: '', typed: '' });
   renderReview();
