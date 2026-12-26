@@ -1024,9 +1024,11 @@ function entryHTML(h, isLast) {
   }
 
   if (d.vocab.length) {
-    html += '<div class="card"><h3>Para aprender</h3><div class="chips">' + d.vocab.map((v, j) =>
+    html += '<div class="card"><h3>' + (h.bulk ? 'Palavras (' + d.vocab.length + ')' : 'Para aprender') + '</h3><div class="chips">' + d.vocab.map((v, j) =>
       '<div class="vocab"><div class="txt"><div class="en">' + esc(v.en) + '</div><div class="pt" style="margin:0">' + esc(v.pt) + '</div>' +
-      (v.example ? '<div class="ex">' + esc(v.example) + '</div>' : '') + '</div>' +
+      (v.example ? '<div class="ex">' + esc(v.example) + '</div>' : '') +
+      (v.example && v.example_pt && h.bulk ? '<div class="pt" style="margin:0">' + esc(v.example_pt) + '</div>' : '') +
+      (v.note ? '<div class="why">' + esc(v.note) + '</div>' : '') + '</div>' +
       '<div class="row" style="flex-direction:column;gap:6px;align-items:stretch">' +
       '<button class="btn small" data-act="speak" data-text="' + esc(v.en) + '">Ouvir</button>' +
       '<button class="btn small" data-act="save-vocab" data-j="' + j + '"' + (savedKey(v.en) ? ' disabled>Salvo' : '>Salvar') + '</button></div></div>'
@@ -1040,7 +1042,7 @@ function entryHTML(h, isLast) {
       '<button class="btn small" data-act="speak-slow" data-text="' + esc(d.reply) + '">Devagar</button>' +
       '<button class="btn small" data-act="toggle-pt">Traduzir</button></div></div>';
   }
-  if (isLast) html += '<div class="actions"><button class="btn small" data-act="regen">Gerar de novo</button></div>';
+  if (isLast && !h.bulk) html += '<div class="actions"><button class="btn small" data-act="regen">Gerar de novo</button></div>';
   return html + '</div>';
 }
 
@@ -1170,6 +1172,75 @@ async function runTutorTurn() {
   }
 }
 
+/* ---------------- Lista de palavras soltas (mangá, manhwa, etc.) ---------------- */
+
+const BULK_MAX = 60, BULK_CHUNK = 15;
+
+// Reconhece uma lista: uma palavra ou expressão por linha, ou separadas por vírgula/ponto e vírgula.
+function parseWordList(text) {
+  let t = String(text || '').trim();
+  const prefixed = /^\s*(palavras?|words?|lista|vocab)\s*:/i.test(t);
+  t = t.replace(/^\s*(palavras?|words?|lista|vocab)\s*:\s*/i, '');
+  const lines = t.split(/\n+/).filter((x) => x.trim());
+  const parts = t.split(/[\n,;]+|\s+[\/|]\s+|\s[-–•]\s/)
+    .map((x) => x.replace(/^\s*(?:[-–•*]|\d+[.)])\s*/, '').replace(/[.]+$/, '').trim()).filter(Boolean);
+  if (parts.length < (prefixed ? 2 : (lines.length >= 3 ? 3 : 5))) return null;
+  if (!parts.every((x) => wordCount(x) <= 4 && x.length <= 40 && !/[.?!]/.test(x))) return null;
+  const seen = new Set(), out = [];
+  parts.forEach((x) => { const k = norm(x); if (k && !seen.has(k)) { seen.add(k); out.push(x); } });
+  return out.length >= 2 ? out : null;
+}
+
+const BULK_SYSTEM = () => [
+  'You are a bilingual dictionary and flashcard maker for a Brazilian Portuguese speaker (medical student, English level ' + settings.level + ') who reads manga, manhwa and manhua translated into English, and also novels and games. He sends a list of words and expressions he found.',
+  'Return exactly ONE card per item, in the same order. Never skip an item and never merge two items.',
+  'If the item is English (a word, phrasal verb, idiom, slang, honorific, cultivation or fantasy term...): "en" is the item (fix an obvious typo, keep it lowercase unless it is a proper noun); "pt" is its 1 to 3 most common meanings in Brazilian Portuguese, most common first, separated by "; ", preferring the meaning used in stories and dialogue, short; "ex" is one natural example sentence in the style of a line from a manga or novel (short); "ex_pt" is its natural Brazilian Portuguese translation; "note" is one short sentence in Portuguese about nuance, register (formal, slang, rude, archaic) or a common confusion, or empty if there is nothing useful.',
+  'If the item is Portuguese: "pt" is the item, "en" is the most natural English equivalent, with example and note as above.',
+  'If an item is ambiguous, give the most common meaning and mention the other one in "note". If you truly do not know it, still return the card with your best guess and say in "note" that you are not sure.',
+  'Respond with ONLY JSON: {"cards":[{"item":"","en":"","pt":"","ex":"","ex_pt":"","note":""}]}'
+].join('\n');
+
+async function runBulkTurn(items) {
+  busy = true; cancelFlag = false; $('#sendBtn').disabled = true;
+  const lu = history[history.length - 1];
+  lu.status = 'pending';
+  renderChat(); appendThinking();
+  const S = (x) => String(x == null ? '' : x).trim();
+  const got = [];
+  let failed = null;
+  try {
+    for (let i = 0; i < items.length; i += BULK_CHUNK) {
+      const chunk = items.slice(i, i + BULK_CHUNK);
+      try {
+        const raw = await callAI(BULK_SYSTEM(), [{ role: 'user', content: JSON.stringify({ items: chunk }) }], (o) => o && Array.isArray(o.cards) && o.cards.length > 0);
+        raw.cards.forEach((c) => { if (c && S(c.en) && S(c.pt) && S(c.en).length <= 120) got.push({ en: S(c.en), pt: S(c.pt), example: S(c.ex), example_pt: S(c.ex_pt), note: S(c.note) }); });
+      } catch (e) {
+        if (String(e && e.message) === 'CANCELLED' || !got.length) throw e;
+        failed = e; break;
+      }
+    }
+    if (!got.length) throw new Error('BAD_JSON');
+    lu.status = 'ok';
+    const added = addCards(got.map((v) => ({ en: v.en, pt: v.pt, ex: v.example, ex_pt: v.example_pt, note: v.note, kind: 'vocabulário' })));
+    const reply = 'Entendi ' + got.length + (got.length === 1 ? ' palavra' : ' palavras') + '. ' +
+      (added ? added + (added === 1 ? ' virou cartão novo.' : ' viraram cartões novos.') : 'Você já tinha todas nos cartões.') +
+      (failed ? ' Parei no meio por causa de um erro, mande o resto de novo.' : '');
+    history.push({ id: uid(), role: 'tutor', bulk: true, data: { corrected_full: '', corrections: [], gaps: [], natural: '', natural_pt: '', reply, reply_pt: '', vocab: got }, userText: '' });
+    saveHistory(); markStudied();
+    if (added) toast(added + (added === 1 ? ' cartão salvo' : ' cartões salvos'));
+    renderChat();
+  } catch (e) {
+    if (hf) { setHF(false); toast('Mãos livres pausado por causa de um erro'); }
+    const cancelled = String(e && e.message) === 'CANCELLED';
+    lu.status = 'error';
+    lu.err = cancelled ? 'Você cancelou a busca.' : friendlyError(e);
+    saveHistory(); renderChat();
+  } finally {
+    stopStatusTimer();
+    busy = false; $('#sendBtn').disabled = false;
+  }
+}
+
 function sendFromInput() {
   const input = $('#input');
   const text = input.value.trim();
@@ -1180,7 +1251,11 @@ function sendFromInput() {
   input.value = ''; autosize(); markStudied();
   history.push({ id: uid(), role: 'user', text, status: 'pending' });
   saveHistory();
-  runTutorTurn();
+  const list = parseWordList(text);
+  if (list) {
+    if (list.length > BULK_MAX) { toast('Lista grande: vou fazer as primeiras ' + BULK_MAX + '. Mande o resto depois.'); }
+    runBulkTurn(list.slice(0, BULK_MAX));
+  } else runTutorTurn();
 }
 
 function startConversation() {
@@ -1218,7 +1293,7 @@ function onChatClick(e) {
     toast('Cartão salvo'); b.disabled = true; b.textContent = 'Salvo';
   } else if (act === 'save-vocab' && entry) {
     const v = entry.data.vocab[+b.dataset.j];
-    addCards([{ en: v.en, pt: v.pt, ex: v.example, ex_pt: v.example_pt, kind: 'vocabulário' }]);
+    addCards([{ en: v.en, pt: v.pt, ex: v.example, ex_pt: v.example_pt, note: v.note, kind: 'vocabulário' }]);
     toast('Cartão salvo'); b.disabled = true; b.textContent = 'Salvo';
   } else if (act === 'save-gap' && entry) {
     const g = entry.data.gaps[+b.dataset.j];
@@ -1227,7 +1302,11 @@ function onChatClick(e) {
   } else if (act === 'cancel') {
     cancelRequests();
   } else if (act === 'retry-last') {
-    if (!busy) runTutorTurn();
+    if (!busy) {
+      const last = history[history.length - 1];
+      const list = last && last.role === 'user' && !last.hidden ? parseWordList(last.text) : null;
+      if (list) runBulkTurn(list.slice(0, BULK_MAX)); else runTutorTurn();
+    }
   } else if (act === 'edit-last') {
     const lu = history.slice().reverse().find((x) => x.role === 'user' && !x.hidden);
     if (lu && !busy) {
