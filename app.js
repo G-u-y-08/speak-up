@@ -1469,7 +1469,7 @@ function gradeCard(g) {
   let reset = false;
   if (c && !rv.extra) { Object.assign(c, schedule(c, g)); saveCards(); reset = g === 1 && c.interval === 0; }
   if (reset) toast('3 vezes difícil: cartão reiniciado');
-  if (g === 0 || reset) rv.retry[id] = true; else delete rv.retry[id];   // errou: na repetição só vale Errei ou Difícil
+  if (g === 0) rv.retry[id] = true; else delete rv.retry[id];   // só o botão Errei limita a repetição a Errei ou Difícil   // errou: na repetição só vale Errei ou Difícil
   if (g === 0 || reset) { const at = Math.min(rv.queue.length, 2 + Math.floor(Math.random() * 3)); rv.queue.splice(at, 0, id); } else { rv.done++; }
   if (g === 0 && rv.queue.length === 1) { /* único restante: segue direto */ }
   rv.revealed = false;
