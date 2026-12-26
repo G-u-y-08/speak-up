@@ -933,14 +933,17 @@ const MAX_INTERVAL = 365;
 
 function schedule(c, g) {
   const now = Date.now();
-  let interval = c.interval || 0, ease = c.ease || 2.5, reps = c.reps || 0, lapses = c.lapses || 0, streak = c.streak || 0;
+  let interval = c.interval || 0, ease = c.ease || 2.5, reps = c.reps || 0, lapses = c.lapses || 0, streak = c.streak || 0, hards = c.hards || 0;
   if (g === 0) {
-    return { interval: 0, ease: Math.max(1.3, ease - 0.2), reps: 0, lapses: lapses + 1, streak: 0, due: now + 10 * 60000 };
+    return { interval: 0, ease: Math.max(1.3, ease - 0.2), reps: 0, lapses: lapses + 1, streak: 0, hards: 0, due: now + 10 * 60000 };
+  }
+  if (g === 1 && hards >= 2) {   // 3 "Difícil" seguidos: reinicia o cartão
+    return { interval: 0, ease: Math.max(1.3, ease - 0.15), reps: 0, lapses: lapses + 1, streak: 0, hards: 0, due: now + 10 * 60000 };
   }
   if (reps === 0 || interval < 1) {
     interval = FIRST_STEPS[g - 1];
   } else {
-    const hard = Math.max(interval + 1, Math.round(interval * 1.2));
+    const hard = Math.max(1, interval);   // difícil não aumenta o intervalo
     const good = Math.max(hard + 1, Math.round(interval * ease));
     const easy = Math.max(good + 2, Math.round(interval * ease * 1.3));
     interval = g === 1 ? hard : g === 2 ? good : easy;
@@ -949,11 +952,12 @@ function schedule(c, g) {
   if (g === 3) { ease = Math.min(3.2, ease + 0.15); streak += 1; const m = EASY_STREAK_MIN[Math.min(streak, 5)]; if (m) interval = Math.max(interval, m); }
   else streak = 0;
   interval = Math.min(MAX_INTERVAL, Math.max(1, interval));
-  return { interval, ease, reps: reps + 1, lapses, streak, due: now + interval * DAY };
+  return { interval, ease, reps: reps + 1, lapses, streak, hards: g === 1 ? hards + 1 : 0, due: now + interval * DAY };
 }
 function fmtWait(c, g) {
   if (g === 0) return '10 min';
   const d = schedule(c, g).interval;
+  if (d === 0) return 'reinicia';
   if (d < 30) return d + ' d';
   if (d < 365) return Math.round(d / 30) + ' mês';
   return (d / 365).toFixed(1) + ' ano';
@@ -1462,8 +1466,10 @@ function gradeCard(g) {
   const c = cards.find((x) => x.id === id);
   rv.lastType = rv.types[id] || ''; delete rv.types[id]; rv.typed = '';
   markStudied();
-  if (c && !rv.extra) { Object.assign(c, schedule(c, g)); saveCards(); }
-  if (g === 0) { const at = Math.min(rv.queue.length, 2 + Math.floor(Math.random() * 3)); rv.queue.splice(at, 0, id); } else { rv.done++; }
+  let reset = false;
+  if (c && !rv.extra) { Object.assign(c, schedule(c, g)); saveCards(); reset = g === 1 && c.interval === 0; }
+  if (reset) toast('3 vezes difícil: cartão reiniciado');
+  if (g === 0 || reset) { const at = Math.min(rv.queue.length, 2 + Math.floor(Math.random() * 3)); rv.queue.splice(at, 0, id); } else { rv.done++; }
   if (g === 0 && rv.queue.length === 1) { /* único restante: segue direto */ }
   rv.revealed = false;
   renderReview();
