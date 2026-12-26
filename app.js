@@ -1360,7 +1360,7 @@ function onChatClick(e) {
 
 /* ---------------- Revisão (flashcards) ---------------- */
 
-let rv = { active: false, queue: [], extra: false, mode: LS.get('su_mode', 'mix'), revealed: false, total: 0, done: 0, graded: 0, types: {}, lastType: '', typed: '' };
+let rv = { active: false, queue: [], extra: false, mode: LS.get('su_mode', 'mix'), revealed: false, total: 0, done: 0, graded: 0, types: {}, lastType: '', typed: '', retry: {} };
 if (!LS.get('su_mode_v2', false)) { rv.mode = 'mix'; LS.set('su_mode', 'mix'); LS.set('su_mode_v2', true); }   // uma vez: passa para o modo Misturado
 if (!['mix', 'pt-en', 'en-pt', 'listen'].includes(rv.mode)) rv.mode = 'mix';
 
@@ -1443,7 +1443,7 @@ function renderReview() {
     '<div class="progress"><i style="width:' + pct + '%"></i></div>' +
     '<div class="fcard" id="fcard">' + front + (rv.revealed ? back + note : '') + '</div>' +
     (rv.revealed
-      ? '<div class="grades">' + [['De novo', 0], ['Difícil', 1], ['Bom', 2], ['Fácil', 3]].map((g) => '<button class="g' + g[1] + '" data-grade="' + g[1] + '">' + g[0] + '<small>' + (rv.extra ? '' : fmtWait(c, g[1])) + '</small></button>').join('') + '</div>'
+      ? '<div class="grades" style="grid-template-columns:repeat(' + (rv.retry[c.id] ? 2 : 4) + ',1fr)">' + [['Errei', 0], ['Difícil', 1], ['Bom', 2], ['Fácil', 3]].filter((g) => !rv.retry[c.id] || g[1] < 2).map((g) => '<button class="g' + g[1] + '" data-grade="' + g[1] + '">' + g[0] + '<small>' + (rv.extra ? '' : fmtWait(c, g[1])) + '</small></button>').join('') + '</div>'
       : '<button class="btn primary" style="width:100%" id="reveal">Mostrar resposta</button>') +
     '<div class="row" style="margin-top:14px"><button class="btn small" id="endReview">Encerrar sessão</button>' +
     '<button class="btn small" data-rvedit="' + c.id + '">Editar</button><button class="btn small danger" data-rvdel="' + c.id + '">Apagar</button></div>';
@@ -1457,7 +1457,7 @@ function startReview(extra) {
   if (extra) q = shuffle(cards).slice(0, 10).map((c) => c.id);
   else q = shuffle(dueCards()).slice(0, 30).map((c) => c.id);   // 30 sorteados entre TODOS os vencidos
   if (!q.length) return;
-  rv = Object.assign(rv, { active: true, queue: q, extra: !!extra, revealed: false, total: q.length, done: 0, types: {}, lastType: '', typed: '' });
+  rv = Object.assign(rv, { active: true, queue: q, extra: !!extra, revealed: false, total: q.length, done: 0, types: {}, lastType: '', typed: '', retry: {} });
   renderReview();
 }
 
@@ -1469,6 +1469,7 @@ function gradeCard(g) {
   let reset = false;
   if (c && !rv.extra) { Object.assign(c, schedule(c, g)); saveCards(); reset = g === 1 && c.interval === 0; }
   if (reset) toast('3 vezes difícil: cartão reiniciado');
+  if (g === 0 || reset) rv.retry[id] = true; else delete rv.retry[id];   // errou: na repetição só vale Errei ou Difícil
   if (g === 0 || reset) { const at = Math.min(rv.queue.length, 2 + Math.floor(Math.random() * 3)); rv.queue.splice(at, 0, id); } else { rv.done++; }
   if (g === 0 && rv.queue.length === 1) { /* único restante: segue direto */ }
   rv.revealed = false;
