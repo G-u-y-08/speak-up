@@ -29,6 +29,23 @@ const stemW = (w) => {
   return w.length > 4 && /ing$/.test(w) ? w.slice(0, -3) : w.length > 3 && /ed$/.test(w) ? w.slice(0, -2) : w;
 };
 const dupKey = (en) => norm(String(en || '').replace(/\([^)]*\)/g, ' ')).replace(/^(to|a|an|the)\s+/, '').split(' ').filter(Boolean).map(stemW).join(' ');
+
+/* ---------- Formas da palavra (passado, plural, comparativo...) ---------- */
+const FORMS_RULE = 'FORMS: "forms" lists the other forms of the main word, in this exact format. Verb (also for a phrasal verb or expression built on a verb, using its main verb): "verbo: base · past · past participle · -ing", for example "verbo: go · went · gone · going", and for a regular verb "verbo regular: walk · walked · walked · walking". Noun: "substantivo: singular · plural", for example "substantivo: child · children" or "substantivo: book · books"; for an uncountable noun "substantivo: advice · (incontável)". Adjective: "adjetivo: base · comparative · superlative", for example "adjetivo: good · better · best" or "adjetivo: beautiful · more beautiful · most beautiful". Adverb with forms: "advérbio: well · better · best". Use the part of speech that matches the meaning given. If the item is a full sentence, or the word has no forms (a preposition, a conjunction, a fixed expression with no verb), "forms" is an empty string. Do not invent forms; if you are not sure, leave it empty.';
+const FORM_LABELS = { 'verbo': ['infinitivo', 'passado', 'particípio', '-ing'], 'verbo regular': ['infinitivo', 'passado', 'particípio', '-ing'], 'substantivo': ['singular', 'plural'], 'adjetivo': ['', 'comparativo', 'superlativo'], 'advérbio': ['', 'comparativo', 'superlativo'] };
+function formsParse(str) {
+  const m = /^\s*(verbo regular|verbo|substantivo|adjetivo|advérbio)\s*:\s*(.+)$/i.exec(String(str || ''));
+  if (!m) return null;
+  return { type: m[1].toLowerCase(), list: m[2].split('·').map((x) => x.trim()).filter(Boolean) };
+}
+function formsHTML(str) {
+  const f = formsParse(str);
+  if (!str) return '';
+  if (!f) return '<div class="pt"><span class="lab">Formas</span> ' + esc(str) + '</div>';
+  const lab = FORM_LABELS[f.type] || [];
+  return '<div class="pt"><span class="lab">' + esc(f.type === 'verbo regular' ? 'Verbo regular' : f.type.charAt(0).toUpperCase() + f.type.slice(1)) + '</span> ' +
+    f.list.map((x, i) => '<b>' + esc(x) + '</b>' + (lab[i] ? ' <span class="muted">(' + lab[i] + ')</span>' : '')).join(' · ') + '</div>';
+}
 // para buscas: ignora maiúsculas e acentos ("nao" acha "não")
 const fold = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
@@ -191,12 +208,12 @@ function tutorSystem() {
     ' "natural": "the COMPLETE message rewritten the way a native speaker would naturally say it. Keep every idea and every sentence, in the same order. Never summarize or shorten it: if the learner said 5 sentences, write 5 sentences (empty string only if the message was just a greeting)",',
     ' "natural_pt": "tradução completa em português do Brasil da versão natural",',
     ' "corrections": [ { "original": "the learner\'s wrong sentence, as they said it", "corrected": "that same sentence fixed, keeping what the learner MEANT (if you cannot tell what they meant, do not guess: put a short question in why)", "corrected_pt": "tradução da frase corrigida para português do Brasil", "native": "how a native speaker would say that same idea, taken from your natural version (the matching part of it, a full sentence)", "native_pt": "tradução natural de native para português do Brasil, pelo sentido e não palavra por palavra", "why": "explicação curta em português do Brasil (1 frase) do que estava errado", "type": "one of: tense, preposition, article, word_choice, word_order, agreement, plural, other" } ],',
-    ' "gaps": [ { "pt": "the Portuguese word or phrase the learner used", "en": "the English word or phrase that fits the context", "example": "one short English example sentence", "example_pt": "tradução do exemplo" } ],',
+    ' "gaps": [ { "pt": "the Portuguese word or phrase the learner used", "en": "the English word or phrase that fits the context", "example": "one short English example sentence", "example_pt": "tradução do exemplo", "forms": "see FORMS" } ],',
     ' "reply": "your reply in English, 1 to 3 short sentences, reacting to what they said and ending with ONE follow-up question",',
     ' "reply_pt": "tradução em português do Brasil da sua resposta",',
-    ' "vocab": [ { "en": "useful word or chunk from the natural version", "pt": "tradução em português do SENTIDO que tem nessa conversa", "example": "short example sentence in English, about the learner\'s own situation when possible", "example_pt": "tradução do exemplo" } ]',
+    ' "vocab": [ { "en": "useful word or chunk from the natural version", "pt": "tradução em português do SENTIDO que tem nessa conversa", "example": "short example sentence in English, about the learner\'s own situation when possible", "example_pt": "tradução do exemplo", "forms": "see FORMS" } ]',
     '}',
-    'Rules: corrections is an empty array if there are no real mistakes, and gaps is an empty array if the learner used no Portuguese words. Give at most 3 corrections, at most 3 gaps and at most 4 vocab items. Do not repeat gap words in vocab. Prefer useful phrases and collocations over single easy words. Write explanations in Brazilian Portuguese. Your reply must match the learner level. Flashcard quality: every item in corrections, gaps and vocab becomes a flashcard that will be studied later WITHOUT the conversation, so it must make sense on its own. Vocab items should be natural chunks of 2 to 5 words with their preposition or verb (for example "wake up late", "be in a hurry"), never isolated easy words, never a whole sentence, and never a word that is already in the learner\'s own message spelled correctly. The Portuguese must be the natural translation of that exact chunk, not a literal word-by-word one. Always include an example and its translation.'
+    'Rules: corrections is an empty array if there are no real mistakes, and gaps is an empty array if the learner used no Portuguese words. Give at most 3 corrections, at most 3 gaps and at most 4 vocab items. Do not repeat gap words in vocab. Prefer useful phrases and collocations over single easy words. Write explanations in Brazilian Portuguese. Your reply must match the learner level. Flashcard quality: every item in corrections, gaps and vocab becomes a flashcard that will be studied later WITHOUT the conversation, so it must make sense on its own. Vocab items should be natural chunks of 2 to 5 words with their preposition or verb (for example "wake up late", "be in a hurry"), never isolated easy words, never a whole sentence, and never a word that is already in the learner\'s own message spelled correctly. The Portuguese must be the natural translation of that exact chunk, not a literal word-by-word one. Always include an example and its translation. ' + FORMS_RULE + ' Fill "forms" for every gaps and vocab item.'
   ].join('\n');
 }
 
@@ -364,10 +381,10 @@ function normalizeTutor(o) {
   return {
     corrected_full: s(o.corrected_full),
     corrections: Array.isArray(o.corrections) ? o.corrections.filter((c) => c && c.corrected).slice(0, 4).map((c) => ({ original: s(c.original), corrected: s(c.corrected), corrected_pt: s(c.corrected_pt), native: s(c.native), native_pt: s(c.native_pt), why: s(c.why), type: errType(s(c.type)) })) : [],
-    gaps: Array.isArray(o.gaps) ? o.gaps.filter((g) => g && g.pt && g.en).slice(0, 4).map((g) => ({ pt: s(g.pt), en: s(g.en), example: s(g.example), example_pt: s(g.example_pt) })) : [],
+    gaps: Array.isArray(o.gaps) ? o.gaps.filter((g) => g && g.pt && g.en).slice(0, 4).map((g) => ({ pt: s(g.pt), en: s(g.en), example: s(g.example), example_pt: s(g.example_pt), forms: s(g.forms).trim() })) : [],
     natural: s(o.natural), natural_pt: s(o.natural_pt),
     reply: s(o.reply), reply_pt: s(o.reply_pt),
-    vocab: Array.isArray(o.vocab) ? o.vocab.filter((v) => v && v.en && v.pt).slice(0, 5).map((v) => ({ en: s(v.en), pt: s(v.pt), example: s(v.example), example_pt: s(v.example_pt) })) : []
+    vocab: Array.isArray(o.vocab) ? o.vocab.filter((v) => v && v.en && v.pt).slice(0, 5).map((v) => ({ en: s(v.en), pt: s(v.pt), example: s(v.example), example_pt: s(v.example_pt), forms: s(v.forms).trim() })) : []
   };
 }
 
@@ -883,7 +900,7 @@ function addCards(list) {
     if (!key || seen.has(key)) return;
     seen.add(key);
     cards.push({
-      id: uid(), en: c.en.trim(), pt: (c.pt || '').trim(), note: (c.note || '').trim(), ex: (c.ex || '').trim(), ex_pt: (c.ex_pt || '').trim(), src: (c.src || '').trim(), kind: c.kind || 'frase',
+      id: uid(), en: c.en.trim(), pt: (c.pt || '').trim(), note: (c.note || '').trim(), ex: (c.ex || '').trim(), ex_pt: (c.ex_pt || '').trim(), src: (c.src || '').trim(), kind: c.kind || 'frase', forms: String(c.forms || '').trim(), formsDone: c.forms !== undefined,
       created: Date.now(), due: Date.now(), interval: 0, ease: 2.5, reps: 0, lapses: 0
     });
     n++;
@@ -896,6 +913,7 @@ function cardExtraHTML(c) {
   let h = '';
   if (c.src && norm(c.src) !== norm(c.en)) h += '<div class="pt"><span class="lab">Você disse</span> ' + diffHTML(c.src, c.en).a + '</div>';
   if (c.ex) h += '<div class="pt"><span class="lab">Exemplo</span> ' + esc(c.ex) + (c.ex_pt ? '<br><span class="muted">' + esc(c.ex_pt) + '</span>' : '') + '</div>';
+  if (c.forms) h += formsHTML(c.forms);
   if (c.note) h += '<div class="pt">' + esc(c.note) + '</div>';
   return h;
 }
@@ -997,7 +1015,7 @@ function entryHTML(h, isLast) {
     html += '<div class="card"><h3>Palavras que faltaram</h3><div class="chips">' + d.gaps.map((g, j) =>
       '<div class="vocab"><div class="txt"><div class="en"><span class="dr">' + esc(g.pt) + '</span> <span class="muted">em inglês:</span> <span class="dg">' + esc(g.en) + '</span></div>' +
       (g.example ? '<div class="ex">' + esc(g.example) + '</div>' : '') +
-      (g.example_pt ? '<div class="pt" style="margin:0">' + esc(g.example_pt) + '</div>' : '') + '</div>' +
+      (g.example_pt ? '<div class="pt" style="margin:0">' + esc(g.example_pt) + '</div>' : '') + formsHTML(g.forms) + '</div>' +
       '<div class="row" style="flex-direction:column;gap:6px;align-items:stretch">' +
       '<button class="btn small" data-act="speak" data-text="' + esc(g.example || g.en) + '">Ouvir</button>' +
       '<button class="btn small" data-act="save-gap" data-j="' + j + '"' + (savedKey(g.en) ? ' disabled>Salvo' : '>Salvar') + '</button></div></div>'
@@ -1034,7 +1052,7 @@ function entryHTML(h, isLast) {
       '<div class="vocab"><div class="txt"><div class="en">' + esc(v.en) + '</div><div class="pt" style="margin:0">' + esc(v.pt) + '</div>' +
       (v.example ? '<div class="ex">' + esc(v.example) + '</div>' : '') +
       (v.example && v.example_pt && h.bulk ? '<div class="pt" style="margin:0">' + esc(v.example_pt) + '</div>' : '') +
-      (v.note ? '<div class="why">' + esc(v.note) + '</div>' : '') + '</div>' +
+      formsHTML(v.forms) + (v.note ? '<div class="why">' + esc(v.note) + '</div>' : '') + '</div>' +
       '<div class="row" style="flex-direction:column;gap:6px;align-items:stretch">' +
       '<button class="btn small" data-act="speak" data-text="' + esc(v.en) + '">Ouvir</button>' +
       '<button class="btn small" data-act="save-vocab" data-j="' + j + '"' + (savedKey(v.en) ? ' disabled>Salvo' : '>Salvar') + '</button></div></div>'
@@ -1086,8 +1104,9 @@ const EXTRACT_SYSTEM = () => [
   'Cover EVERY topic in the message (studies and medicine, daily life, hobbies, games, news, opinions, plans). Make at least one card for each distinct topic, then fill the rest with the most useful items. Never focus on only the first part of the text.',
   'Card types: "vocab" = a word or chunk of 1 to 5 words together with its preposition or verb (collocation), useful to say again; "expression" = idiom, phrasal verb, fixed expression or discourse connector; "sentence" = a complete, natural sentence from the text worth memorizing as a model (at most a quarter of the cards). Portuguese words the learner used become vocab with the right English.',
   'Each card must make sense on its own, without the conversation. "en" is what to remember. "pt" is the natural Brazilian Portuguese meaning IN THIS CONTEXT, short, never word by word when it is an idiom. "ex" is the sentence of the natural text where it appears (copy it exactly, trim it if very long); "en" must be a piece of that natural text, written exactly as a native speaker wrote it there, never the learner\'s own wording. "ex_pt" is the natural Portuguese translation of that whole sentence. "note" is one short sentence in Portuguese about nuance or usage, or empty if there is nothing useful.',
+  FORMS_RULE,
   'Skip trivial words (the, is, very, good, thing...), proper names alone, and anything the learner already has. Technical medical terms are welcome. No duplicates and no two cards for the same idea.',
-  'Respond with ONLY JSON: {"cards":[{"en":"","pt":"","ex":"","ex_pt":"","note":"","type":"vocab"}]}'
+  'Respond with ONLY JSON: {"cards":[{"en":"","pt":"","ex":"","ex_pt":"","note":"","forms":"","type":"vocab"}]}'
 ].join('\n');
 
 const KIND_OF = { vocab: 'vocabulário', expression: 'expressão', sentence: 'frase' };
@@ -1112,7 +1131,7 @@ async function extractCards(entry, manual) {
     const raw = await callAI(EXTRACT_SYSTEM(), [{ role: 'user', content: user }], (o) => o && Array.isArray(o.cards) && o.cards.length > 0, { quiet: true });
     const S = (x) => String(x == null ? '' : x).trim();
     const list = raw.cards.filter((c) => c && S(c.en) && S(c.pt) && S(c.en).length <= 180).slice(0, 45)
-      .map((c) => ({ en: S(c.en), pt: S(c.pt), ex: S(c.ex), ex_pt: S(c.ex_pt), note: S(c.note), kind: KIND_OF[S(c.type)] || 'vocabulário' }));
+      .map((c) => ({ en: S(c.en), pt: S(c.pt), ex: S(c.ex), ex_pt: S(c.ex_pt), note: S(c.note), forms: S(c.forms), kind: KIND_OF[S(c.type)] || 'vocabulário' }));
     const added = addCards(list);
     entry.extracted = true; saveHistory();
     toast(added ? added + (added === 1 ? ' cartão novo criado' : ' cartões novos criados') : 'Nenhum cartão novo (você já tem esses)');
@@ -1125,9 +1144,9 @@ async function extractCards(entry, manual) {
 const corrCard = (c) => ({ en: c.native || c.corrected, pt: c.native ? (c.native_pt || c.corrected_pt) : c.corrected_pt, src: c.original, note: c.why, kind: 'correção' });
 
 function cardsFromTutor(d) {
-  return d.gaps.map((g) => ({ en: g.en, pt: g.pt, ex: g.example, ex_pt: g.example_pt, note: 'Você disse "' + g.pt + '" em português.', kind: 'palavra nova' }))
+  return d.gaps.map((g) => ({ en: g.en, pt: g.pt, ex: g.example, ex_pt: g.example_pt, forms: g.forms, note: 'Você disse "' + g.pt + '" em português.', kind: 'palavra nova' }))
     .concat(d.corrections.map(corrCard))
-    .concat(d.vocab.map((v) => ({ en: v.en, pt: v.pt, ex: v.example, ex_pt: v.example_pt, kind: 'vocabulário' })));
+    .concat(d.vocab.map((v) => ({ en: v.en, pt: v.pt, ex: v.example, ex_pt: v.example_pt, forms: v.forms, kind: 'vocabulário' })));
 }
 
 async function runTutorTurn() {
@@ -1206,7 +1225,8 @@ const BULK_SYSTEM = () => [
   'If the item is English (a word, phrasal verb, idiom, slang, honorific, cultivation or fantasy term...): "en" is the item (fix an obvious typo, keep it lowercase unless it is a proper noun); "pt" is its 1 to 3 most common meanings in Brazilian Portuguese, most common first, separated by "; ", preferring the meaning used in stories and dialogue, short; "ex" is one natural example sentence in the style of a line from a manga or novel (short); "ex_pt" is its natural Brazilian Portuguese translation; "note" is one short sentence in Portuguese about nuance, register (formal, slang, rude, archaic) or a common confusion, or empty if there is nothing useful.',
   'If the item is Portuguese: "pt" is the item, "en" is the most natural English equivalent, with example and note as above.',
   'If an item is ambiguous, give the most common meaning and mention the other one in "note". If you truly do not know it, still return the card with your best guess and say in "note" that you are not sure.',
-  'Respond with ONLY JSON: {"cards":[{"item":"","en":"","pt":"","ex":"","ex_pt":"","note":""}]}'
+  FORMS_RULE,
+  'Respond with ONLY JSON: {"cards":[{"item":"","en":"","pt":"","ex":"","ex_pt":"","note":"","forms":""}]}'
 ].join('\n');
 
 async function runBulkTurn(items) {
@@ -1222,7 +1242,7 @@ async function runBulkTurn(items) {
       const chunk = items.slice(i, i + BULK_CHUNK);
       try {
         const raw = await callAI(BULK_SYSTEM(), [{ role: 'user', content: JSON.stringify({ items: chunk }) }], (o) => o && Array.isArray(o.cards) && o.cards.length > 0);
-        raw.cards.forEach((c) => { if (c && S(c.en) && S(c.pt) && S(c.en).length <= 120) got.push({ en: S(c.en), pt: S(c.pt), example: S(c.ex), example_pt: S(c.ex_pt), note: S(c.note) }); });
+        raw.cards.forEach((c) => { if (c && S(c.en) && S(c.pt) && S(c.en).length <= 120) got.push({ en: S(c.en), pt: S(c.pt), example: S(c.ex), example_pt: S(c.ex_pt), note: S(c.note), forms: S(c.forms) }); });
       } catch (e) {
         if (String(e && e.message) === 'CANCELLED' || !got.length) throw e;
         failed = e; break;
@@ -1230,7 +1250,7 @@ async function runBulkTurn(items) {
     }
     if (!got.length) throw new Error('BAD_JSON');
     lu.status = 'ok';
-    const added = addCards(got.map((v) => ({ en: v.en, pt: v.pt, ex: v.example, ex_pt: v.example_pt, note: v.note, kind: 'vocabulário' })));
+    const added = addCards(got.map((v) => ({ en: v.en, pt: v.pt, ex: v.example, ex_pt: v.example_pt, note: v.note, forms: v.forms, kind: 'vocabulário' })));
     const reply = 'Entendi ' + got.length + (got.length === 1 ? ' palavra' : ' palavras') + '. ' +
       (added ? added + (added === 1 ? ' virou cartão novo.' : ' viraram cartões novos.') : 'Você já tinha todas nos cartões.') +
       (failed ? ' Parei no meio por causa de um erro, mande o resto de novo.' : '');
@@ -1302,11 +1322,11 @@ function onChatClick(e) {
     toast('Cartão salvo'); b.disabled = true; b.textContent = 'Salvo';
   } else if (act === 'save-vocab' && entry) {
     const v = entry.data.vocab[+b.dataset.j];
-    addCards([{ en: v.en, pt: v.pt, ex: v.example, ex_pt: v.example_pt, note: v.note, kind: 'vocabulário' }]);
+    addCards([{ en: v.en, pt: v.pt, ex: v.example, ex_pt: v.example_pt, forms: v.forms, note: v.note, kind: 'vocabulário' }]);
     toast('Cartão salvo'); b.disabled = true; b.textContent = 'Salvo';
   } else if (act === 'save-gap' && entry) {
     const g = entry.data.gaps[+b.dataset.j];
-    addCards([{ en: g.en, pt: g.pt, ex: g.example, ex_pt: g.example_pt, note: 'Você disse "' + g.pt + '" em português.', kind: 'palavra nova' }]);
+    addCards([{ en: g.en, pt: g.pt, ex: g.example, ex_pt: g.example_pt, forms: g.forms, note: 'Você disse "' + g.pt + '" em português.', kind: 'palavra nova' }]);
     toast('Cartão salvo'); b.disabled = true; b.textContent = 'Salvo';
   } else if (act === 'cancel') {
     cancelRequests();
@@ -1466,7 +1486,22 @@ function makeLocalQuestion(c, pool) {
   return q;
 }
 
+function formsQuestion(c, pool) {
+  const f = formsParse(c.forms);
+  if (!f || f.type.indexOf('verbo') !== 0 || f.list.length < 4) return null;
+  const asks = [[1, 'o passado (past simple)'], [2, 'o particípio (past participle)']];
+  const [idx, label] = asks[Math.floor(Math.random() * asks.length)];
+  const base = f.list[0], answer = f.list[idx];
+  const wrong = new Set();
+  f.list.forEach((x, i) => { if (i !== idx && x !== answer) wrong.add(x); });
+  pool.forEach((x) => { const g = formsParse(x.forms); if (g && x.id !== c.id && g.type.indexOf('verbo') === 0 && g.list[idx] && g.list[idx] !== answer) wrong.add(g.list[idx]); });
+  const opts = shuffle(shuffle(Array.from(wrong).filter((x) => x !== answer)).slice(0, 3).concat(answer));
+  if (new Set(opts).size < 3) return null;
+  return { id: c.id, kind: 'mc', prompt: 'Qual é ' + label + ' de "' + base + '"?', q: base + (c.pt ? ' (' + c.pt + ')' : ''), options: opts, answer, explain: 'Formas: ' + f.list.join(' · '), speakAnswer: answer };
+}
+
 function makeLocalQuestionRaw(c, pool) {
+  if (c.forms && Math.random() < 0.3) { const fq = formsQuestion(c, pool); if (fq) return fq; }
   const types = ['mc-pt-en', 'mc-en-pt', 'type'];
   const type = types[Math.floor(Math.random() * types.length)];
   if (!c.pt) {
@@ -1735,10 +1770,10 @@ let cardFilter = '';
 let editId = null, editDraft = null, editMsg = '', editBusy = false;
 
 function editFormHTML(c) {
-  const d = editDraft || { en: c.en, pt: c.pt, ex: c.ex || '', ex_pt: c.ex_pt || '', note: c.note || '' };
+  const d = editDraft || { en: c.en, pt: c.pt, ex: c.ex || '', ex_pt: c.ex_pt || '', note: c.note || '', forms: c.forms || '' };
   const f = (id, label, v, ph) => '<label class="lbl">' + label + '</label><textarea class="field" id="' + id + '" rows="2" placeholder="' + esc(ph || '') + '">' + esc(v) + '</textarea>';
   return '<div class="item edit"><div class="txt">' +
-    f('edEn', 'Inglês', d.en) + f('edPt', 'Português', d.pt) + f('edEx', 'Exemplo em inglês (opcional)', d.ex) + f('edExPt', 'Tradução do exemplo (opcional)', d.ex_pt) + f('edNote', 'Observação (opcional)', d.note) +
+    f('edEn', 'Inglês', d.en) + f('edPt', 'Português', d.pt) + f('edEx', 'Exemplo em inglês (opcional)', d.ex) + f('edExPt', 'Tradução do exemplo (opcional)', d.ex_pt) + f('edForms', 'Formas (opcional), ex.: verbo: go · went · gone · going', d.forms || '') + f('edNote', 'Observação (opcional)', d.note) +
     (editMsg ? '<div class="box" style="margin-top:10px">' + editMsg + '</div>' : '') +
     '<div class="row" style="margin-top:10px;flex-wrap:wrap">' +
     '<button class="btn primary" data-ed="save"' + (editBusy ? ' disabled' : '') + '>Salvar</button>' +
@@ -1816,7 +1851,7 @@ async function runImport(text) {
         const payload = chunk.map((x) => x.given ? { item: x.item, given: x.given } : x.item);
         const raw = await callAI(BULK_SYSTEM(), [{ role: 'user', content: JSON.stringify({ items: payload }) }], (o) => o && Array.isArray(o.cards) && o.cards.length > 0, { quiet: true, budget: 80000, timeout: 60000 });
         const list = raw.cards.filter((c) => c && S(c.en) && S(c.pt) && S(c.en).length <= 120)
-          .map((c) => ({ en: S(c.en), pt: S(c.pt), ex: S(c.ex), ex_pt: S(c.ex_pt), note: S(c.note), kind: 'vocabulário' }));
+          .map((c) => ({ en: S(c.en), pt: S(c.pt), ex: S(c.ex), ex_pt: S(c.ex_pt), note: S(c.note), forms: S(c.forms), kind: 'vocabulário' }));
         made += addCards(list);
         const got = new Set(raw.cards.map((c) => norm(S(c && c.item)))); const got2 = new Set(list.map((c) => norm(c.en)));
         chunk.forEach((x) => { if (!got.has(norm(x.item)) && !got2.has(norm(x.item))) missing.push(x.item); });
@@ -1840,6 +1875,63 @@ async function runImport(text) {
     imp.busy = false;
     if (wl) { try { wl.release(); } catch (e) { /* ignore */ } }
     toast(imp.msg.split('.')[0]);
+    if (currentTab === 'cards') renderCards();
+  }
+}
+
+/* ---------------- Preencher formas dos cartões antigos ---------------- */
+
+let ff = { busy: false, cancel: false, msg: '' };
+const FORMS_CHUNK = 25;
+const FORMS_SYSTEM = () => ['You add grammar forms to English flashcards for a Brazilian Portuguese speaker. You receive a list of cards {id, en, pt}. For each card return {id, forms}, using the meaning in "pt" to choose the right part of speech.', FORMS_RULE, 'Return one entry per card, with the same id. Respond with ONLY JSON: {"cards":[{"id":"","forms":""}]}'].join('\n');
+
+// Frases inteiras não têm formas: marca como resolvidas sem gastar IA.
+const formsSkippable = (c) => wordCount(c.en) > 5 || c.kind === 'frase' || c.kind === 'correção';
+const formsPending = () => cards.filter((c) => !c.formsDone && !c.forms && c.en);
+
+async function runFillForms() {
+  if (ff.busy) return;
+  if (busy) { toast('Aguarde a conversa terminar'); return; }
+  let changed = false;
+  cards.forEach((c) => { if (!c.formsDone && !c.forms && formsSkippable(c)) { c.formsDone = true; changed = true; } });
+  if (changed) saveCards();
+  const todo = formsPending();
+  if (!todo.length) { ff.msg = 'Todos os cartões já foram verificados.'; renderCards(); return; }
+  ff.busy = true; ff.cancel = false; cancelFlag = false;
+  let wl = null;
+  try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { wl = l; if (!ff.busy) l.release(); }).catch(() => {}); } catch (e) { /* ignore */ }
+  const S = (x) => String(x == null ? '' : x).trim();
+  let filled = 0, noforms = 0, err = null;
+  try {
+    for (let i = 0; i < todo.length; i += FORMS_CHUNK) {
+      if (ff.cancel) throw new Error('CANCELLED');
+      const chunk = todo.slice(i, i + FORMS_CHUNK);
+      ff.msg = 'Preenchendo... ' + Math.min(i + FORMS_CHUNK, todo.length) + ' de ' + todo.length; if (currentTab === 'cards') renderCards();
+      try {
+        const raw = await callAI(FORMS_SYSTEM(), [{ role: 'user', content: JSON.stringify({ cards: chunk.map((c) => ({ id: c.id, en: c.en, pt: c.pt })) }) }], (o) => o && Array.isArray(o.cards), { quiet: true, budget: 80000, timeout: 60000 });
+        raw.cards.forEach((r) => {
+          const c = r && cards.find((x) => x.id === S(r.id));
+          if (!c || c.formsDone) return;
+          const f = S(r.forms);
+          c.forms = f; c.formsDone = true;
+          if (f) filled++; else noforms++;
+        });
+        saveCards();
+      } catch (e) {
+        if (String(e && e.message) === 'CANCELLED') throw e;
+        err = e; break;
+      }
+      if (i + FORMS_CHUNK < todo.length) await sleep(1000);
+    }
+    const left = formsPending().length;
+    ff.msg = filled + (filled === 1 ? ' cartão ganhou formas' : ' cartões ganharam formas') + (noforms ? ', ' + noforms + ' não têm formas (frases, preposições...)' : '') + '.' +
+      (left ? ' Faltam ' + left + '; toque de novo para continuar.' : '') + (err ? ' Parei por um erro: ' + friendlyError(err) : '');
+  } catch (e) {
+    ff.msg = (filled ? filled + ' preenchidos antes de parar. ' : '') + (String(e && e.message) === 'CANCELLED' ? 'Cancelado.' : friendlyError(e));
+  } finally {
+    ff.busy = false;
+    if (wl) { try { wl.release(); } catch (e) { /* ignore */ } }
+    toast(ff.msg.split('.')[0]);
     if (currentTab === 'cards') renderCards();
   }
 }
@@ -1894,6 +1986,10 @@ function renderCards() {
     '<textarea class="field" id="impText" rows="6" placeholder="cunning&#10;run out of&#10;gullible..."' + (imp.busy ? ' disabled' : '') + '>' + esc(imp.text) + '</textarea>' +
     '<div class="row" style="margin-top:10px">' + (imp.busy ? '<button class="btn danger" id="impCancel">Cancelar</button>' : '<button class="btn primary" id="impGo">Importar</button>') + '</div>' +
     (imp.msg ? '<p class="small" id="impMsg" style="margin:8px 0 0">' + esc(imp.msg) + '</p>' : '') + '</details>' +
+    '<div class="box"><div class="row" style="justify-content:space-between;align-items:center"><span>Formas das palavras <span class="muted small">(passado, plural...)</span></span>' +
+    (ff.busy ? '<button class="btn small danger" id="ffCancel">Cancelar</button>' : '<button class="btn small" id="ffGo">Preencher</button>') + '</div>' +
+    '<p class="muted small" style="margin:6px 0 0">' + (ff.busy ? '' : formsPending().filter((c) => !formsSkippable(c)).length + ' cartões ainda sem formas. ') + 'A IA completa os cartões antigos, em lotes.</p>' +
+    (ff.msg ? '<p class="small" style="margin:6px 0 0">' + esc(ff.msg) + '</p>' : '') + '</div>' +
     '<div class="box"><div class="row" style="justify-content:space-between;align-items:center"><span>Cartões repetidos</span><button class="btn small" id="dupGo">Procurar</button></div>' + dupHTML() + '</div>' +
     '<details class="box"><summary>Adicionar cartão manualmente</summary>' +
     '<label class="lbl">Inglês</label><input class="field" id="newEn" placeholder="e.g. I woke up late">' +
@@ -1911,18 +2007,18 @@ function renderCards() {
 
 function readEditForm() {
   const v = (id) => ($('#' + id) ? $('#' + id).value.trim() : '');
-  return { en: v('edEn'), pt: v('edPt'), ex: v('edEx'), ex_pt: v('edExPt'), note: v('edNote') };
+  return { en: v('edEn'), pt: v('edPt'), ex: v('edEx'), ex_pt: v('edExPt'), note: v('edNote'), forms: v('edForms') };
 }
 
 function closeEdit() { editId = null; editDraft = null; editMsg = ''; editBusy = false; }
 
 async function aiReviewCard(c) {
   const d = editDraft;
-  const sys = 'You are an English teacher checking a flashcard that a Brazilian Portuguese speaker edited. Fix the English so it is correct and natural, keeping the learner\'s meaning. Make "pt" a natural Brazilian Portuguese translation of exactly that English. If the card is a word or chunk, keep or write a short English example sentence ("ex") with its translation ("ex_pt"); if the card is a full sentence, ex and ex_pt may be empty. "note" is an optional short note in Brazilian Portuguese, only if useful, otherwise empty. "comment" is one short sentence in Brazilian Portuguese saying what you changed and why, or that everything was already right. Respond with ONLY JSON: {"en":"","pt":"","ex":"","ex_pt":"","note":"","comment":""}';
-  const r = await callAI(sys, [{ role: 'user', content: JSON.stringify({ en: d.en, pt: d.pt, ex: d.ex, ex_pt: d.ex_pt, note: d.note }) }], (o) => o && typeof o.en === 'string' && o.en.trim());
+  const sys = 'You are an English teacher checking a flashcard that a Brazilian Portuguese speaker edited. Fix the English so it is correct and natural, keeping the learner\'s meaning. Make "pt" a natural Brazilian Portuguese translation of exactly that English. If the card is a word or chunk, keep or write a short English example sentence ("ex") with its translation ("ex_pt"); if the card is a full sentence, ex and ex_pt may be empty. "note" is an optional short note in Brazilian Portuguese, only if useful, otherwise empty. ' + FORMS_RULE + ' "comment" is one short sentence in Brazilian Portuguese saying what you changed and why, or that everything was already right. Respond with ONLY JSON: {"en":"","pt":"","ex":"","ex_pt":"","note":"","forms":"","comment":""}';
+  const r = await callAI(sys, [{ role: 'user', content: JSON.stringify({ en: d.en, pt: d.pt, ex: d.ex, ex_pt: d.ex_pt, note: d.note, forms: d.forms }) }], (o) => o && typeof o.en === 'string' && o.en.trim());
   const S = (x) => String(x == null ? '' : x).trim();
   const before = d.en;
-  editDraft = { en: S(r.en) || d.en, pt: S(r.pt) || d.pt, ex: S(r.ex), ex_pt: S(r.ex_pt), note: S(r.note) };
+  editDraft = { en: S(r.en) || d.en, pt: S(r.pt) || d.pt, ex: S(r.ex), ex_pt: S(r.ex_pt), note: S(r.note), forms: S(r.forms) };
   const df = diffHTML(before, editDraft.en);
   editMsg = '<div>' + esc(S(r.comment) || 'Revisado.') + '</div>' + (df.changed ? '<div class="cmp"><span class="lab">Antes</span> ' + df.a + '<br><span class="lab">Agora</span> ' + df.b + '</div>' : '');
 }
@@ -1950,7 +2046,7 @@ async function onCardsClick(e) {
     if (what === 'save') {
       const dup = cards.some((x) => x.id !== c.id && norm(x.en) === norm(editDraft.en));
       if (dup) { toast('Já existe outro cartão com esse inglês'); return; }
-      Object.assign(c, { en: editDraft.en, pt: editDraft.pt, ex: editDraft.ex, ex_pt: editDraft.ex_pt, note: editDraft.note });
+      Object.assign(c, { en: editDraft.en, pt: editDraft.pt, ex: editDraft.ex, ex_pt: editDraft.ex_pt, note: editDraft.note, forms: editDraft.forms || '', formsDone: true });
       if (c.src && norm(c.src) === norm(c.en)) c.src = '';
       saveCards(); closeEdit(); renderCards(); toast('Cartão salvo'); return;
     }
@@ -1961,6 +2057,8 @@ async function onCardsClick(e) {
     }
     return;
   }
+  if (t.closest('#ffGo')) { ff.msg = ''; runFillForms(); renderCards(); return; }
+  if (t.closest('#ffCancel')) { ff.cancel = true; cancelRequests(); return; }
   if (t.closest('#dupGo')) { dupView = findDupGroups(); renderCards(); return; }
   const dk = t.closest('[data-dupkeep]');
   if (dk && dupView) {
