@@ -23,6 +23,12 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const shuffle = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const norm = (s) => String(s || '').toLowerCase().replace(/[’']/g, "'").replace(/[^a-z0-9' ]+/g, ' ').replace(/\s+/g, ' ').trim();
 const DAY = 86400000;
+// Chave para achar cartões repetidos: ignora maiúsculas, pontuação, "to"/artigos no começo, parênteses e flexões simples (-s, -ed, -ing).
+const stemW = (w) => {
+  if (w.length > 3 && /ies$/.test(w)) w = w.slice(0, -3) + 'y'; else if (w.length > 4 && /(ch|sh|x|ss|o)es$/.test(w)) w = w.slice(0, -2); else if (w.length > 3 && /s$/.test(w) && !/ss$/.test(w)) w = w.slice(0, -1);
+  return w.length > 4 && /ing$/.test(w) ? w.slice(0, -3) : w.length > 3 && /ed$/.test(w) ? w.slice(0, -2) : w;
+};
+const dupKey = (en) => norm(String(en || '').replace(/\([^)]*\)/g, ' ')).replace(/^(to|a|an|the)\s+/, '').split(' ').filter(Boolean).map(stemW).join(' ');
 // para buscas: ignora maiúsculas e acentos ("nao" acha "não")
 const fold = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
@@ -870,10 +876,10 @@ function onShadowClick(e) {
 /* ---------------- Cartões e repetição espaçada ---------------- */
 
 function addCards(list) {
-  const seen = new Set(cards.map((c) => norm(c.en)));
+  const seen = new Set(cards.map((c) => dupKey(c.en)));
   let n = 0;
   list.forEach((c) => {
-    const key = norm(c.en);
+    const key = dupKey(c.en);
     if (!key || seen.has(key)) return;
     seen.add(key);
     cards.push({
@@ -1838,6 +1844,45 @@ async function runImport(text) {
   }
 }
 
+/* ---------------- Procurar cartões repetidos ---------------- */
+
+const lev1 = (a, b) => {   // true se a e b diferem em no máximo 1 letra
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1);
+  return a.length > b.length ? a.slice(i + 1) === b.slice(i) : b.slice(i + 1) === a.slice(i);
+};
+
+function findDupGroups() {
+  const ok = new Set(LS.get('su_dupok', []));
+  const keys = cards.map((c) => dupKey(c.en));
+  const parent = cards.map((_, i) => i);
+  const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const byKey = new Map();
+  keys.forEach((k, i) => { if (!k) return; if (byKey.has(k)) parent[find(i)] = find(byKey.get(k)); else byKey.set(k, i); });
+  const uniq = Array.from(byKey.keys()).filter((k) => k.length >= 5 && k.indexOf(' ') < 0);   // palavras soltas: aceita 1 letra de diferença (typo)
+  for (let a = 0; a < uniq.length; a++) for (let b = a + 1; b < uniq.length; b++) {
+    if (Math.abs(uniq[a].length - uniq[b].length) <= 1 && lev1(uniq[a], uniq[b])) parent[find(byKey.get(uniq[a]))] = find(byKey.get(uniq[b]));
+  }
+  const groups = new Map();
+  cards.forEach((c, i) => { const r = find(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(c); });
+  return Array.from(groups.values()).filter((g) => g.length > 1 && !ok.has(g.map((c) => c.id).sort().join('+')));
+}
+
+let dupView = null;
+
+function dupHTML() {
+  if (!dupView) return '';
+  if (!dupView.length) return '<p class="small" style="margin:8px 0 0">Nenhum cartão repetido. Tudo certo!</p>';
+  return '<p class="muted small" style="margin:8px 0">' + dupView.length + (dupView.length === 1 ? ' grupo parecido' : ' grupos parecidos') + '. Toque em "Manter este" no que você quer guardar, ou em "São diferentes".</p>' +
+    dupView.map((g, gi) => '<div class="item" style="display:block"><div class="meta">Grupo ' + (gi + 1) + '</div>' +
+      g.map((c) => '<div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px;margin:8px 0"><div class="txt"><div class="en">' + esc(c.en) + '</div><div class="pt" style="margin:2px 0 0">' + esc(c.pt) + '</div>' +
+        '<div class="meta">' + (c.reps ? 'revisado ' + c.reps + 'x, intervalo ' + c.interval + ' d' : 'ainda não revisado') + '</div></div>' +
+        '<button class="btn small" data-dupkeep="' + c.id + '" data-g="' + gi + '">Manter este</button></div>').join('') +
+      '<div class="row" style="margin-top:6px"><button class="btn small" data-dupok="' + gi + '">São diferentes</button></div></div>').join('');
+}
+
 function renderCards() {
   const el = $('#cardsBody');
   const f = fold(cardFilter).trim();
@@ -1849,6 +1894,7 @@ function renderCards() {
     '<textarea class="field" id="impText" rows="6" placeholder="cunning&#10;run out of&#10;gullible..."' + (imp.busy ? ' disabled' : '') + '>' + esc(imp.text) + '</textarea>' +
     '<div class="row" style="margin-top:10px">' + (imp.busy ? '<button class="btn danger" id="impCancel">Cancelar</button>' : '<button class="btn primary" id="impGo">Importar</button>') + '</div>' +
     (imp.msg ? '<p class="small" id="impMsg" style="margin:8px 0 0">' + esc(imp.msg) + '</p>' : '') + '</details>' +
+    '<div class="box"><div class="row" style="justify-content:space-between;align-items:center"><span>Cartões repetidos</span><button class="btn small" id="dupGo">Procurar</button></div>' + dupHTML() + '</div>' +
     '<details class="box"><summary>Adicionar cartão manualmente</summary>' +
     '<label class="lbl">Inglês</label><input class="field" id="newEn" placeholder="e.g. I woke up late">' +
     '<label class="lbl">Português (deixe vazio para a IA traduzir)</label><input class="field" id="newPt" placeholder="Acordei tarde">' +
@@ -1914,6 +1960,22 @@ async function onCardsClick(e) {
       editBusy = false; renderCards(); return;
     }
     return;
+  }
+  if (t.closest('#dupGo')) { dupView = findDupGroups(); renderCards(); return; }
+  const dk = t.closest('[data-dupkeep]');
+  if (dk && dupView) {
+    const g = dupView[+dk.dataset.g]; if (!g) return;
+    const drop = new Set(g.filter((c) => c.id !== dk.dataset.dupkeep).map((c) => c.id));
+    if (!confirm('Apagar ' + drop.size + (drop.size === 1 ? ' cartão parecido' : ' cartões parecidos') + ' e manter só este?')) return;
+    cards = cards.filter((c) => !drop.has(c.id)); saveCards();
+    if (drop.has(editId)) closeEdit();
+    dupView = findDupGroups(); renderCards(); toast('Repetidos apagados'); return;
+  }
+  const dok = t.closest('[data-dupok]');
+  if (dok && dupView) {
+    const g = dupView[+dok.dataset.dupok]; if (!g) return;
+    const ok = LS.get('su_dupok', []); ok.push(g.map((c) => c.id).sort().join('+')); LS.set('su_dupok', ok);
+    dupView = findDupGroups(); renderCards(); return;
   }
   if (t.closest('#impGo')) {
     const txt = $('#impText').value.trim();
