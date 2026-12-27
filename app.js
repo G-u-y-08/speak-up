@@ -31,6 +31,7 @@ const stemW = (w) => {
 const dupKey = (en) => norm(String(en || '').replace(/\([^)]*\)/g, ' ')).replace(/^(to|a|an|the)\s+/, '').split(' ').filter(Boolean).map(stemW).join(' ');
 
 /* ---------- Formas da palavra (passado, plural, comparativo...) ---------- */
+const SENSES_RULE = 'SENSES: translate idioms and expressions by their meaning, with the natural Brazilian Portuguese equivalent, never word for word (for example "night and day" is "o tempo todo" or "da água para o vinho", never "noite e dia"). If the item has more than one common meaning, put up to 3 in "pt" separated by "; ", most common first, with a 1 to 3 word clarification in parentheses when it helps, and in "note" write a short example of the second meaning, for example: Sentido 2: "The twins are night and day." (Os gêmeos são da água para o vinho.)';
 const ALTS_RULE = 'ALTS: "alts" lists other English words or short phrases that could fill the blank in the example sentence "ex" instead of "en" without changing its meaning (true synonyms that fit that exact sentence, never merely related words), at most 3, separated by ", ", for example "danger, threat". Empty string if there is no example or no real alternative.';
 const FORMS_RULE = 'FORMS: "forms" lists the other forms of the main word, in this exact format. Verb (also for a phrasal verb or expression built on a verb, using its main verb): "verbo: base · past · past participle · -ing", for example "verbo: go · went · gone · going", and for a regular verb "verbo regular: walk · walked · walked · walking". Noun: "substantivo: singular · plural", for example "substantivo: child · children" or "substantivo: book · books"; for an uncountable noun "substantivo: advice · (incontável)". Adjective: "adjetivo: base · comparative · superlative", for example "adjetivo: good · better · best" or "adjetivo: beautiful · more beautiful · most beautiful". Adverb with forms: "advérbio: well · better · best". Use the part of speech that matches the meaning given. If the item is a full sentence, or the word has no forms (a preposition, a conjunction, a fixed expression with no verb), "forms" is an empty string. Do not invent forms; if you are not sure, leave it empty.';
 const FORM_LABELS = { 'verbo': ['infinitivo', 'passado', 'particípio', '-ing'], 'verbo regular': ['infinitivo', 'passado', 'particípio', '-ing'], 'substantivo': ['singular', 'plural'], 'adjetivo': ['', 'comparativo', 'superlativo'], 'advérbio': ['', 'comparativo', 'superlativo'] };
@@ -214,7 +215,7 @@ function tutorSystem() {
     ' "reply_pt": "tradução em português do Brasil da sua resposta",',
     ' "vocab": [ { "en": "useful word or chunk from the natural version", "pt": "tradução em português do SENTIDO que tem nessa conversa", "example": "short example sentence in English, about the learner\'s own situation when possible", "example_pt": "tradução do exemplo", "forms": "see FORMS", "alts": "see ALTS" } ]',
     '}',
-    'Rules: corrections is an empty array if there are no real mistakes, and gaps is an empty array if the learner used no Portuguese words. Give at most 3 corrections, at most 3 gaps and at most 4 vocab items. Do not repeat gap words in vocab. Prefer useful phrases and collocations over single easy words. Write explanations in Brazilian Portuguese. Your reply must match the learner level. Flashcard quality: every item in corrections, gaps and vocab becomes a flashcard that will be studied later WITHOUT the conversation, so it must make sense on its own. Vocab items should be natural chunks of 2 to 5 words with their preposition or verb (for example "wake up late", "be in a hurry"), never isolated easy words, never a whole sentence, and never a word that is already in the learner\'s own message spelled correctly. The Portuguese must be the natural translation of that exact chunk, not a literal word-by-word one. Always include an example and its translation. ' + FORMS_RULE + ' ' + ALTS_RULE + ' Fill "forms" and "alts" for every gaps and vocab item.'
+    'Rules: corrections is an empty array if there are no real mistakes, and gaps is an empty array if the learner used no Portuguese words. Give at most 3 corrections, at most 3 gaps and at most 4 vocab items. Do not repeat gap words in vocab. Prefer useful phrases and collocations over single easy words. Write explanations in Brazilian Portuguese. Your reply must match the learner level. Flashcard quality: every item in corrections, gaps and vocab becomes a flashcard that will be studied later WITHOUT the conversation, so it must make sense on its own. Vocab items should be natural chunks of 2 to 5 words with their preposition or verb (for example "wake up late", "be in a hurry"), never isolated easy words, never a whole sentence, and never a word that is already in the learner\'s own message spelled correctly. The Portuguese must be the natural translation of that exact chunk, not a literal word-by-word one. Always include an example and its translation. ' + FORMS_RULE + ' ' + ALTS_RULE + ' ' + SENSES_RULE + ' Fill "forms" and "alts" for every gaps and vocab item.'
   ].join('\n');
 }
 
@@ -1112,6 +1113,7 @@ const EXTRACT_SYSTEM = () => [
   'Each card must make sense on its own, without the conversation. "en" is what to remember. "pt" is the natural Brazilian Portuguese meaning IN THIS CONTEXT, short, never word by word when it is an idiom. "ex" is the sentence of the natural text where it appears (copy it exactly, trim it if very long); "en" must be a piece of that natural text, written exactly as a native speaker wrote it there, never the learner\'s own wording. "ex_pt" is the natural Portuguese translation of that whole sentence. "note" is one short sentence in Portuguese about nuance or usage, or empty if there is nothing useful.',
   FORMS_RULE,
   ALTS_RULE,
+  SENSES_RULE,
   'Skip trivial words (the, is, very, good, thing...), proper names alone, and anything the learner already has. Technical medical terms are welcome. No duplicates and no two cards for the same idea.',
   'Respond with ONLY JSON: {"cards":[{"en":"","pt":"","ex":"","ex_pt":"","note":"","forms":"","alts":"","type":"vocab"}]}'
 ].join('\n');
@@ -1234,6 +1236,7 @@ const BULK_SYSTEM = () => [
   'If an item is ambiguous, give the most common meaning and mention the other one in "note". If you truly do not know it, still return the card with your best guess and say in "note" that you are not sure.',
   FORMS_RULE,
   ALTS_RULE,
+  SENSES_RULE,
   'Respond with ONLY JSON: {"cards":[{"item":"","en":"","pt":"","ex":"","ex_pt":"","note":"","forms":"","alts":""}]}'
 ].join('\n');
 
@@ -1828,13 +1831,13 @@ function editFormHTML(c) {
   const d = editDraft || { en: c.en, pt: c.pt, ex: c.ex || '', ex_pt: c.ex_pt || '', note: c.note || '', forms: c.forms || '', alts: c.alts || '' };
   const f = (id, label, v, ph) => '<label class="lbl">' + label + '</label><textarea class="field" id="' + id + '" rows="2" placeholder="' + esc(ph || '') + '">' + esc(v) + '</textarea>';
   return '<div class="item edit"><div class="txt">' +
-    f('edEn', 'Inglês', d.en) + f('edPt', 'Português', d.pt) + f('edEx', 'Exemplo em inglês (opcional)', d.ex) + f('edExPt', 'Tradução do exemplo (opcional)', d.ex_pt) + f('edForms', 'Formas (opcional), ex.: verbo: go · went · gone · going', d.forms || '') + f('edAlts', 'Também serve no exemplo (opcional), ex.: danger, threat', d.alts || '') + f('edNote', 'Observação (opcional)', d.note) +
+    f('edEn', 'Inglês', d.en) + f('edPt', 'Português', d.pt) + f('edEx', 'Exemplo em inglês (opcional)', d.ex) + f('edExPt', 'Tradução do exemplo (opcional)', d.ex_pt) + f('edForms', 'Formas (opcional), ex.: verbo: go · went · gone · going', d.forms || '') + f('edAlts', 'Também serve no exemplo (opcional), ex.: danger, threat', d.alts || '') + f('edNote', 'Observação (opcional)', d.note) + f('edAsk', 'Pedir algo à IA (opcional), ex.: adicione o sentido de oposição, da água para o vinho', d.ask || '') +
     (editMsg ? '<div class="box" style="margin-top:10px">' + editMsg + '</div>' : '') +
     '<div class="row" style="margin-top:10px;flex-wrap:wrap">' +
     '<button class="btn primary" data-ed="save"' + (editBusy ? ' disabled' : '') + '>Salvar</button>' +
     '<button class="btn" data-ed="ai"' + (editBusy ? ' disabled' : '') + '>' + (editBusy ? 'Avaliando...' : 'Avaliar com IA') + '</button>' +
     '<button class="btn" data-ed="cancel">Cancelar</button></div>' +
-    '<p class="muted small" style="margin:6px 0 0">Avaliar com IA confere o inglês, a tradução e o exemplo, e preenche os campos com a versão corrigida. Você ainda precisa tocar em Salvar.</p>' +
+    '<p class="muted small" style="margin:6px 0 0">Avaliar com IA confere o inglês, os sentidos, a tradução e o exemplo, e preenche os campos com a versão corrigida. Se quiser algo específico, escreva em "Pedir algo à IA". Você ainda precisa tocar em Salvar.</p>' +
     '</div></div>';
 }
 
@@ -2068,20 +2071,37 @@ function renderCards() {
 
 function readEditForm() {
   const v = (id) => ($('#' + id) ? $('#' + id).value.trim() : '');
-  return { en: v('edEn'), pt: v('edPt'), ex: v('edEx'), ex_pt: v('edExPt'), note: v('edNote'), forms: v('edForms'), alts: v('edAlts') };
+  return { en: v('edEn'), pt: v('edPt'), ex: v('edEx'), ex_pt: v('edExPt'), note: v('edNote'), forms: v('edForms'), alts: v('edAlts'), ask: v('edAsk') };
 }
 
 function closeEdit() { editId = null; editDraft = null; editMsg = ''; editBusy = false; }
 
+const REVIEW_SYSTEM = () => [
+  'You are a careful bilingual teacher (English and Brazilian Portuguese) reviewing a flashcard that a Brazilian learner created or edited. Be thorough and respect what he wrote.',
+  'The learner may type the fields sloppily, mix Portuguese and English, or add a new meaning in Portuguese (for example writing a Portuguese idiom next to the English one). Work out what he meant: a new meaning to ADD, a correction, or a note. Never discard a meaning that is already on the card unless it is wrong. If "learner_request" is not empty, follow it first.',
+  '"en" is the English word or expression. Keep it as the learner wrote it, fixing only real errors (spelling, wrong form). Never replace it with a different expression.',
+  '"senses" lists every common meaning of "en" that is worth knowing, up to 3, the most useful first, always including the meanings already on the card and any the learner added. Many idioms have more than one use: "night and day" means "o tempo todo" (all the time) and also "da água para o vinho" (completely different). For each sense: "pt" is the natural Brazilian Portuguese equivalent, an idiom for an idiom and NEVER a word-for-word translation (never "noite e dia"); "label" is a 1 to 3 word clarification in Portuguese when there is more than one sense, otherwise empty; "ex" is a natural English sentence that uses "en" in exactly that sense; "ex_pt" is its natural Brazilian Portuguese translation.',
+  '"note" is an optional short note in Brazilian Portuguese about register or nuance, or empty. Do not repeat the senses in it.',
+  FORMS_RULE, ALTS_RULE + ' (Use the example of the first sense.)',
+  '"comment" is one or two short sentences in Brazilian Portuguese saying what you kept, added or changed.',
+  'Respond with ONLY JSON: {"en":"","senses":[{"pt":"","label":"","ex":"","ex_pt":""}],"note":"","forms":"","alts":"","comment":""}'
+].join('\n');
+
 async function aiReviewCard(c) {
   const d = editDraft;
-  const sys = 'You are an English teacher checking a flashcard that a Brazilian Portuguese speaker edited. Fix the English so it is correct and natural, keeping the learner\'s meaning. Make "pt" a natural Brazilian Portuguese translation of exactly that English. If the card is a word or chunk, keep or write a short English example sentence ("ex") with its translation ("ex_pt"); if the card is a full sentence, ex and ex_pt may be empty. "note" is an optional short note in Brazilian Portuguese, only if useful, otherwise empty. ' + FORMS_RULE + ' ' + ALTS_RULE + ' "comment" is one short sentence in Brazilian Portuguese saying what you changed and why, or that everything was already right. Respond with ONLY JSON: {"en":"","pt":"","ex":"","ex_pt":"","note":"","forms":"","alts":"","comment":""}';
-  const r = await callAI(sys, [{ role: 'user', content: JSON.stringify({ en: d.en, pt: d.pt, ex: d.ex, ex_pt: d.ex_pt, note: d.note, forms: d.forms, alts: d.alts }) }], (o) => o && typeof o.en === 'string' && o.en.trim());
+  const input = { en: d.en, pt: d.pt, ex: d.ex, ex_pt: d.ex_pt, note: d.note, forms: d.forms, alts: d.alts, learner_request: d.ask || '' };
+  const r = await callAI(REVIEW_SYSTEM(), [{ role: 'user', content: JSON.stringify(input) }], (o) => o && typeof o.en === 'string' && o.en.trim() && Array.isArray(o.senses) && o.senses.some((x) => x && String(x.pt || '').trim()));
   const S = (x) => String(x == null ? '' : x).trim();
-  const before = d.en;
-  editDraft = { en: S(r.en) || d.en, pt: S(r.pt) || d.pt, ex: S(r.ex), ex_pt: S(r.ex_pt), note: S(r.note), forms: S(r.forms), alts: S(r.alts) };
+  const before = d.en, beforePt = d.pt;
+  const senses = r.senses.filter((x) => x && S(x.pt)).slice(0, 3);
+  const multi = senses.length > 1;
+  const pt = senses.map((x) => S(x.pt) + (multi && S(x.label) ? ' (' + S(x.label) + ')' : '')).join('; ');
+  const extra = senses.slice(1).filter((x) => S(x.ex)).map((x, i) => 'Sentido ' + (i + 2) + (S(x.label) ? ' (' + S(x.label) + ')' : '') + ': "' + S(x.ex) + '"' + (S(x.ex_pt) ? ' (' + S(x.ex_pt) + ')' : '') + '.').join(' ');
+  const note = [S(r.note), extra].filter(Boolean).join(' ');
+  editDraft = { en: S(r.en) || d.en, pt, ex: S(senses[0].ex), ex_pt: S(senses[0].ex_pt), note, forms: S(r.forms), alts: S(r.alts), ask: '' };
   const df = diffHTML(before, editDraft.en);
-  editMsg = '<div>' + esc(S(r.comment) || 'Revisado.') + '</div>' + (df.changed ? '<div class="cmp"><span class="lab">Antes</span> ' + df.a + '<br><span class="lab">Agora</span> ' + df.b + '</div>' : '');
+  editMsg = '<div>' + esc(S(r.comment) || 'Revisado.') + '</div>' + (df.changed ? '<div class="cmp"><span class="lab">Antes</span> ' + df.a + '<br><span class="lab">Agora</span> ' + df.b + '</div>' : '') +
+    (beforePt !== pt ? '<div class="cmp"><span class="lab">Português antes</span> ' + esc(beforePt || '(vazio)') + '<br><span class="lab">Português agora</span> ' + esc(pt) + '</div>' : '');
 }
 
 async function onCardsClick(e) {
