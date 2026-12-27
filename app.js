@@ -2000,6 +2000,82 @@ async function runFillForms() {
   }
 }
 
+/* ---------------- Reavaliar todos os cartões com IA ---------------- */
+
+let rr = { busy: false, cancel: false, msg: '' };
+const REREVIEW_CHUNK = 10;
+const REREVIEW_SYSTEM = () => [
+  'You are a careful bilingual teacher (English and Brazilian Portuguese) reviewing flashcards for a Brazilian learner. You receive {"cards":[{id, en, pt, ex, ex_pt, note, forms, alts}]}. For each card return the improved version, keeping the same id.',
+  'Never discard a meaning that is already on the card unless it is wrong. The learner may have written the Portuguese side sloppily or with several meanings: keep them all and clean them up.',
+  '"senses" lists every common meaning of the item "en" worth knowing, up to 3, the most useful first, always including the meanings already on the card. Many idioms and words have more than one use: "night and day" means "o tempo todo" (all the time) and also "da água para o vinho" (completely different). For each sense: "pt" is the natural Brazilian Portuguese equivalent, an idiom for an idiom and NEVER a word-for-word translation (never "noite e dia"); "label" is a 1 to 3 word clarification in Portuguese when there is more than one sense, otherwise empty; "ex" is a natural English sentence that uses the item in exactly that sense (keep the existing example for the first sense if it is already good); "ex_pt" is its natural Brazilian Portuguese translation.',
+  '"note" is an optional short note in Brazilian Portuguese about register or nuance, or empty. Do not repeat the senses in it. Keep a useful existing note.',
+  FORMS_RULE, ALTS_RULE + ' (Use the example of the first sense.)',
+  'Return one entry per card. Respond with ONLY JSON: {"cards":[{"id":"","senses":[{"pt":"","label":"","ex":"","ex_pt":""}],"note":"","forms":"","alts":""}]}'
+].join('\n');
+
+const rrPending = () => cards.filter((c) => c.en && !c.aiRev && !formsSkippable(c));
+const rrUndoable = () => cards.filter((c) => c.prev).length;
+
+async function runReReview() {
+  if (rr.busy) return;
+  if (busy) { toast('Aguarde a conversa terminar'); return; }
+  let todo = rrPending();
+  if (!todo.length) {
+    if (!confirm('Todos já foram reavaliados. Reavaliar todos de novo?')) return;
+    cards.forEach((c) => { delete c.aiRev; }); saveCards(); todo = rrPending();
+    if (!todo.length) { rr.msg = 'Não há cartões para reavaliar.'; renderCards(); return; }
+  }
+  rr.busy = true; rr.cancel = false; rr.msg = ''; cancelFlag = false;
+  let wl = null;
+  try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { wl = l; if (!rr.busy) l.release(); }).catch(() => {}); } catch (e) { /* ignore */ }
+  const S = (x) => String(x == null ? '' : x).trim();
+  let done = 0, changed = 0, err = null;
+  try {
+    for (let i = 0; i < todo.length; i += REREVIEW_CHUNK) {
+      if (rr.cancel) throw new Error('CANCELLED');
+      const chunk = todo.slice(i, i + REREVIEW_CHUNK);
+      rr.msg = 'Reavaliando... ' + Math.min(i + REREVIEW_CHUNK, todo.length) + ' de ' + todo.length; if (currentTab === 'cards') renderCards();
+      try {
+        const payload = chunk.map((c) => ({ id: c.id, en: c.en, pt: c.pt || '', ex: c.ex || '', ex_pt: c.ex_pt || '', note: c.note || '', forms: c.forms || '', alts: c.alts || '' }));
+        const raw = await callAI(REREVIEW_SYSTEM(), [{ role: 'user', content: JSON.stringify({ cards: payload }) }], (o) => o && Array.isArray(o.cards), { quiet: true, budget: 90000, timeout: 70000 });
+        raw.cards.forEach((r) => {
+          const c = r && cards.find((x) => x.id === S(r.id));
+          if (!c || c.aiRev) return;
+          const m = composeReview(r);
+          if (!m) return;
+          const next = { pt: m.pt, ex: m.ex || c.ex || '', ex_pt: m.ex ? m.ex_pt : (c.ex_pt || ''), note: m.note || c.note || '', forms: S(r.forms) || c.forms || '', alts: S(r.alts) || c.alts || '' };
+          const prev = { pt: c.pt || '', ex: c.ex || '', ex_pt: c.ex_pt || '', note: c.note || '', forms: c.forms || '', alts: c.alts || '' };
+          if (Object.keys(prev).some((k) => prev[k] !== next[k])) { c.prev = prev; Object.assign(c, next); changed++; }
+          c.formsDone = true; c.altsDone = true; c.aiRev = 1; done++;
+        });
+        saveCards();
+      } catch (e) {
+        if (String(e && e.message) === 'CANCELLED') throw e;
+        err = e; break;
+      }
+      if (i + REREVIEW_CHUNK < todo.length) await sleep(1000);
+    }
+    const left = rrPending().length;
+    rr.msg = done + (done === 1 ? ' cartão reavaliado' : ' cartões reavaliados') + ', ' + changed + (changed === 1 ? ' mudou' : ' mudaram') + '.' +
+      (left ? ' Faltam ' + left + '; toque de novo para continuar.' : '') + (err ? ' Parei por um erro: ' + friendlyError(err) : '');
+  } catch (e) {
+    rr.msg = (done ? done + ' reavaliados antes de parar. ' : '') + (String(e && e.message) === 'CANCELLED' ? 'Cancelado.' : friendlyError(e));
+  } finally {
+    rr.busy = false;
+    if (wl) { try { wl.release(); } catch (e) { /* ignore */ } }
+    toast(rr.msg.split('.')[0]);
+    if (currentTab === 'cards') renderCards();
+  }
+}
+
+function undoReReview() {
+  const n = rrUndoable();
+  if (!n) return;
+  if (!confirm('Voltar ' + n + (n === 1 ? ' cartão' : ' cartões') + ' para como estavam antes da reavaliação?')) return;
+  cards.forEach((c) => { if (c.prev) { Object.assign(c, c.prev); delete c.prev; delete c.aiRev; } });
+  saveCards(); rr.msg = n + (n === 1 ? ' cartão voltou' : ' cartões voltaram') + ' ao que era antes.'; renderCards();
+}
+
 /* ---------------- Procurar cartões repetidos ---------------- */
 
 const lev1 = (a, b) => {   // true se a e b diferem em no máximo 1 letra
@@ -2054,6 +2130,11 @@ function renderCards() {
     (ff.busy ? '<button class="btn small danger" id="ffCancel">Cancelar</button>' : '<button class="btn small" id="ffGo">Preencher</button>') + '</div>' +
     '<p class="muted small" style="margin:6px 0 0">' + (ff.busy ? '' : formsPending().length + ' cartões ainda sem formas ou sinônimos. ') + 'A IA completa os cartões antigos, em lotes. Só preenche o que falta.</p>' +
     (ff.msg ? '<p class="small" style="margin:6px 0 0">' + esc(ff.msg) + '</p>' : '') + '</div>' +
+    '<div class="box"><div class="row" style="justify-content:space-between;align-items:center"><span>Reavaliar todos com IA</span>' +
+    (rr.busy ? '<button class="btn small danger" id="rrCancel">Cancelar</button>' : '<button class="btn small" id="rrGo">Reavaliar</button>') + '</div>' +
+    '<p class="muted small" style="margin:6px 0 0">A IA revisa os cartões antigos: junta os vários sentidos, troca tradução literal por expressão natural e completa exemplo, formas e sinônimos. ' + (rr.busy ? '' : rrPending().length + ' ainda não reavaliados. ') + 'Frases inteiras não mudam. Seu progresso de revisão é mantido.</p>' +
+    (!rr.busy && rrUndoable() ? '<div class="row" style="margin-top:8px"><button class="btn small" id="rrUndo">Desfazer a reavaliação (' + rrUndoable() + ')</button></div>' : '') +
+    (rr.msg ? '<p class="small" style="margin:6px 0 0">' + esc(rr.msg) + '</p>' : '') + '</div>' +
     '<div class="box"><div class="row" style="justify-content:space-between;align-items:center"><span>Cartões repetidos</span><button class="btn small" id="dupGo">Procurar</button></div>' + dupHTML() + '</div>' +
     '<details class="box"><summary>Adicionar cartão manualmente</summary>' +
     '<label class="lbl">Inglês</label><input class="field" id="newEn" placeholder="e.g. I woke up late">' +
@@ -2087,18 +2168,26 @@ const REVIEW_SYSTEM = () => [
   'Respond with ONLY JSON: {"en":"","senses":[{"pt":"","label":"","ex":"","ex_pt":""}],"note":"","forms":"","alts":"","comment":""}'
 ].join('\n');
 
+// Junta a resposta da IA (lista de sentidos) nos campos do cartão.
+function composeReview(r) {
+  const S = (x) => String(x == null ? '' : x).trim();
+  const senses = (Array.isArray(r.senses) ? r.senses : []).filter((x) => x && S(x.pt)).slice(0, 3);
+  if (!senses.length) return null;
+  const multi = senses.length > 1;
+  const pt = senses.map((x) => S(x.pt) + (multi && S(x.label) ? ' (' + S(x.label) + ')' : '')).join('; ');
+  const extra = senses.slice(1).filter((x) => S(x.ex)).map((x, i) => 'Sentido ' + (i + 2) + (S(x.label) ? ' (' + S(x.label) + ')' : '') + ': "' + S(x.ex) + '"' + (S(x.ex_pt) ? ' (' + S(x.ex_pt) + ')' : '') + '.').join(' ');
+  return { pt, ex: S(senses[0].ex), ex_pt: S(senses[0].ex_pt), note: [S(r.note), extra].filter(Boolean).join(' ') };
+}
+
 async function aiReviewCard(c) {
   const d = editDraft;
   const input = { en: d.en, pt: d.pt, ex: d.ex, ex_pt: d.ex_pt, note: d.note, forms: d.forms, alts: d.alts, learner_request: d.ask || '' };
   const r = await callAI(REVIEW_SYSTEM(), [{ role: 'user', content: JSON.stringify(input) }], (o) => o && typeof o.en === 'string' && o.en.trim() && Array.isArray(o.senses) && o.senses.some((x) => x && String(x.pt || '').trim()));
   const S = (x) => String(x == null ? '' : x).trim();
   const before = d.en, beforePt = d.pt;
-  const senses = r.senses.filter((x) => x && S(x.pt)).slice(0, 3);
-  const multi = senses.length > 1;
-  const pt = senses.map((x) => S(x.pt) + (multi && S(x.label) ? ' (' + S(x.label) + ')' : '')).join('; ');
-  const extra = senses.slice(1).filter((x) => S(x.ex)).map((x, i) => 'Sentido ' + (i + 2) + (S(x.label) ? ' (' + S(x.label) + ')' : '') + ': "' + S(x.ex) + '"' + (S(x.ex_pt) ? ' (' + S(x.ex_pt) + ')' : '') + '.').join(' ');
-  const note = [S(r.note), extra].filter(Boolean).join(' ');
-  editDraft = { en: S(r.en) || d.en, pt, ex: S(senses[0].ex), ex_pt: S(senses[0].ex_pt), note, forms: S(r.forms), alts: S(r.alts), ask: '' };
+  const m = composeReview(r);
+  const pt = m.pt;
+  editDraft = { en: S(r.en) || d.en, pt, ex: m.ex, ex_pt: m.ex_pt, note: m.note, forms: S(r.forms), alts: S(r.alts), ask: '' };
   const df = diffHTML(before, editDraft.en);
   editMsg = '<div>' + esc(S(r.comment) || 'Revisado.') + '</div>' + (df.changed ? '<div class="cmp"><span class="lab">Antes</span> ' + df.a + '<br><span class="lab">Agora</span> ' + df.b + '</div>' : '') +
     (beforePt !== pt ? '<div class="cmp"><span class="lab">Português antes</span> ' + esc(beforePt || '(vazio)') + '<br><span class="lab">Português agora</span> ' + esc(pt) + '</div>' : '');
@@ -2138,6 +2227,9 @@ async function onCardsClick(e) {
     }
     return;
   }
+  if (t.closest('#rrGo')) { runReReview(); renderCards(); return; }
+  if (t.closest('#rrCancel')) { rr.cancel = true; cancelRequests(); return; }
+  if (t.closest('#rrUndo')) { undoReReview(); return; }
   if (t.closest('#ffGo')) { ff.msg = ''; runFillForms(); renderCards(); return; }
   if (t.closest('#ffCancel')) { ff.cancel = true; cancelRequests(); return; }
   if (t.closest('#dupGo')) { dupView = findDupGroups(); renderCards(); return; }
