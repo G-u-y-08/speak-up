@@ -40,13 +40,21 @@ function formsParse(str) {
   if (!m) return null;
   return { type: m[1].toLowerCase(), list: m[2].split('·').map((x) => x.trim()).filter(Boolean) };
 }
+const SPK_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M3 10v4h4l5 4V6L7 10H3zm13.5 2a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>';
+const spkBtn = (text) => '<button class="spk" data-say="' + esc(text) + '" aria-label="Ouvir ' + esc(text) + '">' + SPK_ICON + '</button>';
 function formsHTML(str) {
   const f = formsParse(str);
   if (!str) return '';
   if (!f) return '<div class="pt"><span class="lab">Formas</span> ' + esc(str) + '</div>';
   const lab = FORM_LABELS[f.type] || [];
+  const isVerb = f.type.indexOf('verbo') === 0;
+  const items = f.list.map((x, i) => ({ text: x, label: lab[i] || '' }));
+  if (isVerb && items.length) items.push({ text: 'will ' + items[0].text, label: 'futuro' });
+  const say = (x) => x.replace(/\([^)]*\)/g, '').trim();
+  const all = items.map((x) => say(x.text)).filter(Boolean);
   return '<div class="pt"><span class="lab">' + esc(f.type === 'verbo regular' ? 'Verbo regular' : f.type.charAt(0).toUpperCase() + f.type.slice(1)) + '</span> ' +
-    f.list.map((x, i) => '<b>' + esc(x) + '</b>' + (lab[i] ? ' <span class="muted">(' + lab[i] + ')</span>' : '')).join(' · ') + '</div>';
+    items.map((x) => '<span class="fm"><b>' + esc(x.text) + '</b>' + (x.label ? ' <span class="muted">(' + x.label + ')</span>' : '') + (say(x.text) ? spkBtn(say(x.text)) : '') + '</span>').join(' · ') +
+    (all.length > 1 ? ' <button class="btn small" data-sayall="' + esc(all.join('|')) + '">Ouvir todas</button>' : '') + '</div>';
 }
 // para buscas: ignora maiúsculas e acentos ("nao" acha "não")
 const fold = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -1444,7 +1452,7 @@ function renderReview() {
   } else if (ty === 'forms') {
     const f = formsParse(c.forms);
     front = '<div class="tag">Passado e particípio de</div><div class="big">' + esc(f ? f.list[0] : c.en) + '</div>' + (c.pt ? '<div class="pt">' + esc(c.pt) + '</div>' : '');
-    back = '<hr>' + formsHTML(c.forms);
+    back = '<hr>';   // as formas (com áudio) aparecem logo abaixo, junto do resto do cartão
   } else {
     front = '<div class="tag">Ouça e tente entender</div><div class="row">' + speakBtn + '</div>';
     back = '<hr><div class="big">' + esc(c.en) + '</div><div class="pt">' + esc(c.pt) + '</div>';
@@ -2433,7 +2441,16 @@ function init() {
     history = []; saveHistory(); renderChat(); switchTab('chat');
   });
   $('#shadow').addEventListener('click', onShadowClick);
-  document.addEventListener('click', (e) => { const b = e.target.closest('[data-act="shadow"]'); if (b) openShadow(b.dataset.text); });
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act="shadow"]'); if (b) { openShadow(b.dataset.text); return; }
+    const sp = e.target.closest('[data-say]'); if (sp) { speak(sp.dataset.say, 0.85); return; }
+    const sa = e.target.closest('[data-sayall]');
+    if (sa) {
+      const list = String(sa.dataset.sayall).split('|').filter(Boolean);
+      const run = (i) => { if (i < list.length) speak(list[i], 0.8, () => setTimeout(() => run(i + 1), 250)); };
+      run(0);
+    }
+  });
   $('#micBtn').addEventListener('click', toggleMic);
   $('#langBtn').addEventListener('click', toggleLang);
   $('#sendBtn').addEventListener('click', sendFromInput);

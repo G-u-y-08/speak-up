@@ -211,3 +211,5 @@ details.box summary{cursor:pointer}
 .alts{margin-top:8px}
 .alt{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0}
 .feedback .pt{margin-top:6px}
+.spk{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;margin-left:4px;border-radius:50%;border:1px solid var(--border);background:var(--surface2);color:var(--text);vertical-align:middle;padding:0}
+.fm{white-space:nowrap}
