@@ -87,7 +87,8 @@ const DEFAULTS = {
   sttWords: 'Fortaleza, Ceará',
   theme: 'auto',
   fontScale: 1,
-  newPerSession: 15
+  newPerSession: 15,
+  retireReturn: 12   // meses até um cartão aposentado voltar para a revisão (0 = nunca)
 };
 
 let settings = Object.assign({}, DEFAULTS, LS.get('su_settings', {}));
@@ -932,6 +933,19 @@ function cardExtraHTML(c) {
 
 const dueCards = () => cards.filter((c) => !c.retired && c.due <= Date.now()).sort((a, b) => a.due - b.due);
 const isNewCard = (c) => !c.reps && !c.lapses;
+const retireCard = (c) => { c.retired = true; c.retiredAt = Date.now(); };
+// Cartões aposentados voltam sozinhos para a revisão depois de alguns meses (Ajustes).
+function wakeRetired() {
+  const months = Number(settings.retireReturn) || 0;
+  let n = 0, fixed = false;
+  cards.forEach((c) => {
+    if (!c.retired) return;
+    if (!c.retiredAt) { c.retiredAt = Date.now(); fixed = true; return; }   // aposentado antes desta versão: conta a partir de agora
+    if (months > 0 && c.retiredAt + months * 30 * DAY <= Date.now()) { delete c.retired; delete c.retiredAt; c.due = Date.now(); c.streak = 0; n++; }
+  });
+  if (n > 0 || fixed) saveCards();
+  if (n > 0) { toast(n + (n === 1 ? ' cartão aposentado voltou' : ' cartões aposentados voltaram') + ' para a revisão'); if (currentTab === 'cards') renderCards(); }
+}
 // O que entra na sessão: todas as revisões vencidas e, no máximo, "novos por sessão" cartões que ainda nunca foram estudados.
 function dueSession() {
   const due = dueCards(), cap = Number(settings.newPerSession);
@@ -1520,7 +1534,7 @@ function onReviewClick(e) {
   const rt = t.closest('[data-rvretire]');
   if (rt) {
     const c = cards.find((x) => x.id === rt.dataset.rvretire);
-    if (c) { c.retired = true; saveCards(); rv.queue = rv.queue.filter((x) => x !== c.id); rv.done++; rv.revealed = false; toast('Cartão aposentado. Ele sai das revisões e fica guardado em Cartões.'); renderReview(); }
+    if (c) { retireCard(c); saveCards(); rv.queue = rv.queue.filter((x) => x !== c.id); rv.done++; rv.revealed = false; toast('Cartão aposentado. Ele sai das revisões e fica guardado em Cartões.'); renderReview(); }
     return;
   }
   const rd = t.closest('[data-rvdel]');
@@ -2152,7 +2166,7 @@ function renderCards() {
   el.innerHTML = '<h2>Meus cartões</h2>' +
     '<input class="field" id="cardSearch" placeholder="Buscar..." value="' + esc(cardFilter) + '">' +
     (nRet ? '<div class="seg" id="retSeg" style="margin:10px 0"><button data-ret="0" class="' + (showRetired ? '' : 'active') + '">Ativos</button><button data-ret="1" class="' + (showRetired ? 'active' : '') + '">Aposentados (' + nRet + ')</button></div>' : '') +
-    (sugg && !showRetired ? '<div class="box"><div class="row" style="justify-content:space-between;align-items:center"><span>Cartões dominados <span class="muted small">(' + sugg + ')</span></span><button class="btn small" id="retireAll">Aposentar ' + sugg + '</button></div><p class="muted small" style="margin:6px 0 0">São os que você marcou Fácil 5 vezes seguidas ou que já voltam só depois de 6 meses. Aposentar tira da revisão, mas o cartão fica guardado e dá pra restaurar.</p></div>' : '') +
+    (sugg && !showRetired ? '<div class="box"><div class="row" style="justify-content:space-between;align-items:center"><span>Cartões dominados <span class="muted small">(' + sugg + ')</span></span><button class="btn small" id="retireAll">Aposentar ' + sugg + '</button></div><p class="muted small" style="margin:6px 0 0">São os que você marcou Fácil 5 vezes seguidas ou que já voltam só depois de 6 meses. Aposentar tira da revisão. O cartão fica guardado, volta sozinho depois do prazo de Ajustes (padrão 12 meses) e dá pra restaurar antes.</p></div>' : '') +
     '<details class="box" id="impBox"' + (imp.open || imp.busy ? ' open' : '') + '><summary>Importar muitas palavras (colar texto)</summary>' +
     '<p class="muted small" style="margin:8px 0">Cole uma lista de palavras e expressões, ou o histórico inteiro de outro tutor. A IA separa tudo e cria um cartão para cada uma, com significado, exemplo e nota. Até ' + IMPORT_MAX + ' por vez.</p>' +
     '<textarea class="field" id="impText" rows="6" placeholder="cunning&#10;run out of&#10;gullible..."' + (imp.busy ? ' disabled' : '') + '>' + esc(imp.text) + '</textarea>' +
@@ -2174,7 +2188,7 @@ function renderCards() {
     '<div class="row" style="margin-top:10px"><button class="btn primary" id="addCard">Adicionar</button></div></details>' +
     (list.length ? list.map((c) => c.id === editId ? editFormHTML(c) : '<div class="item"><div class="txt"><div class="en">' + esc(c.en) + '</div><div class="pt" style="margin:2px 0 0">' + esc(c.pt) + '</div>' +
       cardExtraHTML(c) +
-      '<div class="meta">' + esc(c.kind) + ' - ' + (c.retired ? 'aposentado' : c.due <= Date.now() ? 'para revisar' : 'próxima revisão em ' + Math.max(1, Math.round((c.due - Date.now()) / DAY)) + ' d') + '</div></div>' +
+      '<div class="meta">' + esc(c.kind) + ' - ' + (c.retired ? 'aposentado' + (Number(settings.retireReturn) > 0 && c.retiredAt ? ', volta em ' + Math.max(1, Math.ceil((c.retiredAt + settings.retireReturn * 30 * DAY - Date.now()) / (30 * DAY))) + ' mes(es)' : '') : c.due <= Date.now() ? 'para revisar' : 'próxima revisão em ' + Math.max(1, Math.round((c.due - Date.now()) / DAY)) + ' d') + '</div></div>' +
       '<div class="row" style="flex-direction:column;gap:6px"><button class="btn small" data-act="speak" data-text="' + esc(c.en) + '">Ouvir</button><button class="btn small" data-edit="' + c.id + '">Editar</button><button class="btn small" data-' + (c.retired ? 'restore' : 'retire') + '="' + c.id + '">' + (c.retired ? 'Restaurar' : 'Aposentar') + '</button><button class="btn small danger" data-del="' + c.id + '">Apagar</button></div></div>').join('')
       : '<p class="muted">' + (cards.length ? 'Nada encontrado.' : 'Ainda não há cartões. Converse na aba Conversa para criar alguns.') + '</p>') +
     (all.length > list.length ? '<div class="row" style="margin:12px 0"><button class="btn grow" id="moreCards">Mostrar mais (restam ' + (all.length - list.length) + ')</button></div>' : '');
@@ -2264,13 +2278,13 @@ async function onCardsClick(e) {
   const rtb = t.closest('[data-ret]');
   if (rtb) { showRetired = rtb.dataset.ret === '1'; cardLimit = 40; renderCards(); return; }
   const rt1 = t.closest('[data-retire]');
-  if (rt1) { const c = cards.find((x) => x.id === rt1.dataset.retire); if (c) { c.retired = true; saveCards(); renderCards(); toast('Aposentado. Está em "Aposentados".'); } return; }
+  if (rt1) { const c = cards.find((x) => x.id === rt1.dataset.retire); if (c) { retireCard(c); saveCards(); renderCards(); toast('Aposentado. Está em "Aposentados".'); } return; }
   const rs1 = t.closest('[data-restore]');
-  if (rs1) { const c = cards.find((x) => x.id === rs1.dataset.restore); if (c) { delete c.retired; c.due = Date.now(); c.streak = 0; saveCards(); renderCards(); toast('Restaurado: volta para a revisão'); } return; }
+  if (rs1) { const c = cards.find((x) => x.id === rs1.dataset.restore); if (c) { delete c.retired; delete c.retiredAt; c.due = Date.now(); c.streak = 0; saveCards(); renderCards(); toast('Restaurado: volta para a revisão'); } return; }
   if (t.closest('#retireAll')) {
     const l = retireSuggestions();
     if (!confirm('Aposentar ' + l.length + (l.length === 1 ? ' cartão dominado' : ' cartões dominados') + '? Eles saem da revisão, mas ficam guardados e dá pra restaurar.')) return;
-    l.forEach((c) => { c.retired = true; }); saveCards(); renderCards(); toast(l.length + ' aposentados'); return;
+    l.forEach(retireCard); saveCards(); renderCards(); toast(l.length + ' aposentados'); return;
   }
   if (t.closest('#rrGo')) { runReReview(); renderCards(); return; }
   if (t.closest('#rrCancel')) { rr.cancel = true; cancelRequests(); return; }
@@ -2359,6 +2373,7 @@ function renderSettings() {
     '<h2>Aparência</h2>' +
     '<label class="lbl">Tema</label><select class="field" id="theme">' + opt('auto', 'Automático (segue o celular)', settings.theme) + opt('dark', 'Escuro', settings.theme) + opt('light', 'Claro', settings.theme) + '</select>' +
     '<label class="lbl">Cartões novos por sessão de revisão</label><select class="field" id="newPerSession">' + [[5, '5'], [10, '10'], [15, '15'], [20, '20'], [30, '30'], [0, 'Sem limite']].map((o) => '<option value="' + o[0] + '"' + (Number(settings.newPerSession) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select><p class="muted small" style="margin:4px 0 0">Evita acumular centenas de cartões novos de uma vez. As revisões dos cartões que você já estudou sempre entram.</p>' +
+    '<label class="lbl">Cartões aposentados voltam para a revisão depois de</label><select class="field" id="retireReturn">' + [[6, '6 meses'], [12, '12 meses'], [24, '24 meses'], [0, 'Nunca']].map((o) => '<option value="' + o[0] + '"' + (Number(settings.retireReturn) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select><p class="muted small" style="margin:4px 0 0">É uma conferência rápida de que você não esqueceu. Cada cartão conta a partir do dia em que foi aposentado.</p>' +
     '<label class="lbl">Tamanho da letra</label><select class="field" id="fontScale">' + [[0.9, 'Pequena'], [1, 'Normal'], [1.15, 'Grande'], [1.3, 'Muito grande']].map((o) => '<option value="' + o[0] + '"' + (Number(settings.fontScale) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>' +
     '<h2>Estudo</h2>' +
     '<label class="lbl">Seu nível de inglês</label><select class="field" id="level">' + ['A2', 'B1', 'B2', 'C1'].map((l) => '<option' + (settings.level === l ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
@@ -2391,6 +2406,7 @@ function onSettingsEvent(e) {
     if (id === 'sttWords') { settings.sttWords = t.value; saveSettings(); return; }
     if (id === 'geminiBackup' || id === 'customUrl') { settings[id] = t.value.trim(); saveSettings(); return; }
     if (id === 'level' || id === 'stt') { settings[id] = t.value; saveSettings(); updateLangBtn(); return; }
+    if (id === 'retireReturn') { settings.retireReturn = +t.value; saveSettings(); wakeRetired(); return; }
     if (id === 'newPerSession') { settings.newPerSession = +t.value; saveSettings(); updateBadge(); return; }
     if (id === 'theme' || id === 'fontScale') { settings[id] = id === 'fontScale' ? +t.value : t.value; saveSettings(); applyLook(); return; }
     if (id === 'voice') { settings.voiceURI = t.value; saveSettings(); return; }
@@ -2523,8 +2539,9 @@ function init() {
   }
 
   updateBadge();
-  setInterval(updateBadge, 60000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { updateBadge(); if (currentTab === 'review' && !rv.active) renderReview(); } });
+  wakeRetired();
+  setInterval(() => { wakeRetired(); updateBadge(); }, 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { wakeRetired(); updateBadge(); if (currentTab === 'review' && !rv.active) renderReview(); } });
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* ignore */ }   // pede ao Chrome para não apagar seus dados sozinho
   updateLangBtn();
   renderChat();
