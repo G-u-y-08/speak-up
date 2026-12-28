@@ -52,9 +52,9 @@ function formsHTML(str) {
   if (isVerb && items.length) items.push({ text: 'will ' + items[0].text, label: 'futuro' });
   const say = (x) => x.replace(/\([^)]*\)/g, '').trim();
   const all = items.map((x) => say(x.text)).filter(Boolean);
-  return '<div class="pt"><span class="lab">' + esc(f.type === 'verbo regular' ? 'Verbo regular' : f.type.charAt(0).toUpperCase() + f.type.slice(1)) + '</span> ' +
-    items.map((x) => '<span class="fm"><b>' + esc(x.text) + '</b>' + (x.label ? ' <span class="muted">(' + x.label + ')</span>' : '') + (say(x.text) ? spkBtn(say(x.text)) : '') + '</span>').join(' · ') +
-    (all.length > 1 ? ' <button class="btn small" data-sayall="' + esc(all.join('|')) + '">Ouvir todas</button>' : '') + '</div>';
+  return '<div class="forms"><div class="lab">' + esc(f.type === 'verbo regular' ? 'Verbo regular' : f.type.charAt(0).toUpperCase() + f.type.slice(1)) + '</div><div class="fmrow">' +
+    items.map((x) => '<span class="fm"><span><b>' + esc(x.text) + '</b>' + (x.label ? ' <span class="muted">' + x.label + '</span>' : '') + '</span>' + (say(x.text) ? spkBtn(say(x.text)) : '') + '</span>').join('') +
+    (all.length > 1 ? '<button class="btn small" data-sayall="' + esc(all.join('|')) + '">Ouvir todas</button>' : '') + '</div></div>';
 }
 // para buscas: ignora maiúsculas e acentos ("nao" acha "não")
 const fold = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -1488,8 +1488,8 @@ function renderReview() {
     (rv.revealed
       ? '<div class="grades" style="grid-template-columns:repeat(' + (rv.retry[c.id] ? 2 : 4) + ',1fr)">' + [['Errei', 0], ['Difícil', 1], ['Bom', 2], ['Fácil', 3]].filter((g) => !rv.retry[c.id] || g[1] < 2).map((g) => '<button class="g' + g[1] + '" data-grade="' + g[1] + '">' + g[0] + '<small>' + (rv.extra ? '' : fmtWait(c, g[1])) + '</small></button>').join('') + '</div>'
       : '<button class="btn primary" style="width:100%" id="reveal">Mostrar resposta</button>') +
-    '<div class="row" style="margin-top:14px"><button class="btn small" id="endReview">Encerrar sessão</button>' +
-    '<button class="btn small" data-rvedit="' + c.id + '">Editar</button><button class="btn small" data-rvretire="' + c.id + '">Aposentar</button><button class="btn small danger" data-rvdel="' + c.id + '">Apagar</button></div>';
+    '<div class="acts" style="margin-top:14px"><button class="btn small" data-rvedit="' + c.id + '">Editar</button><button class="btn small" data-rvretire="' + c.id + '">Aposentar</button><button class="btn small danger" data-rvdel="' + c.id + '">Apagar</button></div>' +
+    '<div class="row" style="margin-top:10px;justify-content:center"><button class="btn small ghost" id="endReview">Encerrar sessão</button></div>';
 
   if (!rv.revealed && ty === 'listen') speak(c.en);
   if (!rv.revealed && ty === 'type') { const ti = $('#rvTyped'); if (ti) ti.focus(); }
@@ -2152,7 +2152,7 @@ function dupHTML() {
       '<div class="row" style="margin-top:6px"><button class="btn small" data-dupok="' + gi + '">São diferentes</button></div></div>').join('');
 }
 
-let showRetired = false, cardLimit = 40;
+let showRetired = false, cardLimit = 40, toolsOpen = false;
 const retireSuggestions = () => cards.filter((c) => !c.retired && ((c.streak || 0) >= 5 || c.interval >= 180));
 
 function renderCards() {
@@ -2163,10 +2163,12 @@ function renderCards() {
   const sugg = retireSuggestions().length;
   const all = cards.slice().sort((a, b) => b.created - a.created).filter((c) => !!c.retired === showRetired && (!f || c.id === editId || fold(c.en).includes(f) || fold(c.pt).includes(f) || fold(c.note).includes(f)));
   const list = all.slice(0, Math.max(cardLimit, all.findIndex((c) => c.id === editId) + 1));
-  el.innerHTML = '<h2>Meus cartões</h2>' +
+  el.innerHTML = '<div class="row" style="justify-content:space-between;align-items:baseline"><h2 style="margin:14px 0 8px">Meus cartões</h2><span class="muted small">' + cards.filter((c) => !c.retired).length + ' ativos</span></div>' +
     '<input class="field" id="cardSearch" placeholder="Buscar..." value="' + esc(cardFilter) + '">' +
     (nRet ? '<div class="seg" id="retSeg" style="margin:10px 0"><button data-ret="0" class="' + (showRetired ? '' : 'active') + '">Ativos</button><button data-ret="1" class="' + (showRetired ? 'active' : '') + '">Aposentados (' + nRet + ')</button></div>' : '') +
-    (!showRetired ? '<div class="box"><div class="row" style="justify-content:space-between;align-items:center"><span>Cartões dominados <span class="muted small">(' + sugg + ')</span></span>' + (sugg ? '<button class="btn small" id="retireAll">Aposentar ' + sugg + '</button>' : '') + '</div>' + (sugg ? '' : '<p class="small" style="margin:6px 0 0">Nenhum ainda. Quando um cartão for marcado Fácil 5 vezes seguidas, ou chegar a 180 dias de intervalo, ele aparece aqui.</p>') + '<p class="muted small" style="margin:6px 0 0">São os que você marcou Fácil 5 vezes seguidas ou que já voltam só depois de 6 meses. Aposentar tira da revisão. O cartão fica guardado, volta sozinho depois do prazo de Ajustes (padrão 12 meses) e dá pra restaurar antes.</p></div>' : '') +
+    (sugg && !showRetired ? '<div class="banner"><span><b>' + sugg + '</b> ' + (sugg === 1 ? 'cartão dominado' : 'cartões dominados') + '</span><button class="btn small" id="retireAll">Aposentar ' + sugg + '</button></div>' : '') +
+    '<details class="box tools" id="toolsBox"' + (toolsOpen || imp.busy || ff.busy || rr.busy ? ' open' : '') + '><summary><b>Ferramentas</b> <span class="muted small">importar, completar, reavaliar, repetidos</span></summary>' +
+    (!showRetired ? '<div class="box"><div class="row" style="justify-content:space-between;align-items:center"><span>Cartões dominados <span class="muted small">(' + sugg + ')</span></span>' + (sugg ? '<button class="btn small" id="retireAll2">Aposentar ' + sugg + '</button>' : '') + '</div>' + (sugg ? '' : '<p class="small" style="margin:6px 0 0">Nenhum ainda. Quando um cartão for marcado Fácil 5 vezes seguidas, ou chegar a 180 dias de intervalo, ele aparece aqui.</p>') + '<p class="muted small" style="margin:6px 0 0">São os que você marcou Fácil 5 vezes seguidas ou que já voltam só depois de 6 meses. Aposentar tira da revisão. O cartão fica guardado, volta sozinho depois do prazo de Ajustes (padrão 12 meses) e dá pra restaurar antes.</p></div>' : '') +
     '<details class="box" id="impBox"' + (imp.open || imp.busy ? ' open' : '') + '><summary>Importar muitas palavras (colar texto)</summary>' +
     '<p class="muted small" style="margin:8px 0">Cole uma lista de palavras e expressões, ou o histórico inteiro de outro tutor. A IA separa tudo e cria um cartão para cada uma, com significado, exemplo e nota. Até ' + IMPORT_MAX + ' por vez.</p>' +
     '<textarea class="field" id="impText" rows="6" placeholder="cunning&#10;run out of&#10;gullible..."' + (imp.busy ? ' disabled' : '') + '>' + esc(imp.text) + '</textarea>' +
@@ -2185,11 +2187,11 @@ function renderCards() {
     '<details class="box"><summary>Adicionar cartão manualmente</summary>' +
     '<label class="lbl">Inglês</label><input class="field" id="newEn" placeholder="e.g. I woke up late">' +
     '<label class="lbl">Português (deixe vazio para a IA traduzir)</label><input class="field" id="newPt" placeholder="Acordei tarde">' +
-    '<div class="row" style="margin-top:10px"><button class="btn primary" id="addCard">Adicionar</button></div></details>' +
-    (list.length ? list.map((c) => c.id === editId ? editFormHTML(c) : '<div class="item"><div class="txt"><div class="en">' + esc(c.en) + '</div><div class="pt" style="margin:2px 0 0">' + esc(c.pt) + '</div>' +
+    '<div class="row" style="margin-top:10px"><button class="btn primary" id="addCard">Adicionar</button></div></details></details>' +
+    (list.length ? list.map((c) => c.id === editId ? editFormHTML(c) : '<div class="item crd"><div class="txt"><div class="en">' + esc(c.en) + '</div><div class="pt" style="margin:2px 0 0">' + esc(c.pt) + '</div>' +
       cardExtraHTML(c) +
       '<div class="meta">' + esc(c.kind) + ' - ' + (c.retired ? 'aposentado' + (Number(settings.retireReturn) > 0 && c.retiredAt ? ', volta em ' + Math.max(1, Math.ceil((c.retiredAt + settings.retireReturn * 30 * DAY - Date.now()) / (30 * DAY))) + ' mes(es)' : '') : c.due <= Date.now() ? 'para revisar' : 'próxima revisão em ' + Math.max(1, Math.round((c.due - Date.now()) / DAY)) + ' d') + '</div></div>' +
-      '<div class="row" style="flex-direction:column;gap:6px"><button class="btn small" data-act="speak" data-text="' + esc(c.en) + '">Ouvir</button><button class="btn small" data-edit="' + c.id + '">Editar</button><button class="btn small" data-' + (c.retired ? 'restore' : 'retire') + '="' + c.id + '">' + (c.retired ? 'Restaurar' : 'Aposentar') + '</button><button class="btn small danger" data-del="' + c.id + '">Apagar</button></div></div>').join('')
+      '<div class="acts"><button class="btn small" data-act="speak" data-text="' + esc(c.en) + '">Ouvir</button><button class="btn small" data-edit="' + c.id + '">Editar</button><button class="btn small" data-' + (c.retired ? 'restore' : 'retire') + '="' + c.id + '">' + (c.retired ? 'Restaurar' : 'Aposentar') + '</button><button class="btn small danger" data-del="' + c.id + '">Apagar</button></div></div>').join('')
       : '<p class="muted">' + (cards.length ? 'Nada encontrado.' : 'Ainda não há cartões. Converse na aba Conversa para criar alguns.') + '</p>') +
     (all.length > list.length ? '<div class="row" style="margin:12px 0"><button class="btn grow" id="moreCards">Mostrar mais (restam ' + (all.length - list.length) + ')</button></div>' : '');
   const s = $('#cardSearch');
@@ -2281,7 +2283,7 @@ async function onCardsClick(e) {
   if (rt1) { const c = cards.find((x) => x.id === rt1.dataset.retire); if (c) { retireCard(c); saveCards(); renderCards(); toast('Aposentado. Está em "Aposentados".'); } return; }
   const rs1 = t.closest('[data-restore]');
   if (rs1) { const c = cards.find((x) => x.id === rs1.dataset.restore); if (c) { delete c.retired; delete c.retiredAt; c.due = Date.now(); c.streak = 0; saveCards(); renderCards(); toast('Restaurado: volta para a revisão'); } return; }
-  if (t.closest('#retireAll')) {
+  if (t.closest('#retireAll') || t.closest('#retireAll2')) {
     const l = retireSuggestions();
     if (!confirm('Aposentar ' + l.length + (l.length === 1 ? ' cartão dominado' : ' cartões dominados') + '? Eles saem da revisão, mas ficam guardados e dá pra restaurar.')) return;
     l.forEach(retireCard); saveCards(); renderCards(); toast(l.length + ' aposentados'); return;
@@ -2343,6 +2345,8 @@ function storageLine() {
   return 'Espaço usado: cerca de ' + total + ' KB (cartões ' + kb('su_cards') + ' KB, conversa ' + kb('su_history') + ' KB) de uns 5.000 KB disponíveis. ' + cards.length + ' cartões.';
 }
 
+let secOpen = { study: true };
+
 function renderSettings() {
   const el = $('#settingsBody');
   const p = settings.provider;
@@ -2350,7 +2354,33 @@ function renderSettings() {
   const sw = (id, label, hint) => '<div class="sw"><div><div>' + label + '</div>' + (hint ? '<div class="muted small">' + hint + '</div>' : '') + '</div><input type="checkbox" id="' + id + '"' + (settings[id] ? ' checked' : '') + '></div>';
   const fld = (id, label, val, ph, type) => '<label class="lbl">' + label + '</label><input class="field" id="' + id + '" type="' + (type || 'text') + '" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="' + esc(ph || '') + '" value="' + esc(val) + '">';
   const opt = (v, label, cur) => '<option value="' + v + '"' + (cur === v ? ' selected' : '') + '>' + label + '</option>';
-  el.innerHTML = '<h2>IA</h2>' +
+  el.innerHTML = '' +
+    '<details class="sec" data-sec="study"' + (secOpen.study !== false ? ' open' : '') + '><summary>Estudo</summary><div class="secbody">' +
+    ''  +
+    '<label class="lbl">Seu nível de inglês</label><select class="field" id="level">' + ['A2', 'B1', 'B2', 'C1'].map((l) => '<option' + (settings.level === l ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
+    sw('autoSave', 'Salvar cartões automaticamente', 'Correções, palavras novas e vocabulário viram flashcards sozinhos') +
+    sw('autoSpeak', 'Ler a resposta do tutor em voz alta') +
+    sw('autoSend', 'Enviar ao terminar de falar', 'Se estiver desligado, você confere o texto e toca em enviar') +
+    '<label class="lbl">Cartões novos que entram em cada sessão de revisão</label><select class="field" id="newPerSession">' + [[5, '5'], [10, '10'], [15, '15'], [20, '20'], [30, '30'], [0, 'Sem limite']].map((o) => '<option value="' + o[0] + '"' + (Number(settings.newPerSession) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select><p class="muted small" style="margin:4px 0 0">Isso não limita a criação: a IA continua gerando quantos cartões forem. Só controla quantos cartões que você ainda não estudou aparecem em cada sessão da aba Revisar. Os demais esperam a vez. As revisões dos cartões que você já estudou sempre entram.</p>' +
+    '<label class="lbl">Cartões aposentados voltam para a revisão depois de</label><select class="field" id="retireReturn">' + [[6, '6 meses'], [12, '12 meses'], [24, '24 meses'], [0, 'Nunca']].map((o) => '<option value="' + o[0] + '"' + (Number(settings.retireReturn) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select><p class="muted small" style="margin:4px 0 0">É uma conferência rápida de que você não esqueceu. Cada cartão conta a partir do dia em que foi aposentado.</p>'
+    + '</div></details>' +
+    '<details class="sec" data-sec="look"' + (secOpen.look ? ' open' : '') + '><summary>Aparência</summary><div class="secbody">' +
+    ''  +
+    '<label class="lbl">Tema</label><select class="field" id="theme">' + opt('auto', 'Automático (segue o celular)', settings.theme) + opt('dark', 'Escuro', settings.theme) + opt('light', 'Claro', settings.theme) + '</select>' +
+    '<label class="lbl">Tamanho da letra</label><select class="field" id="fontScale">' + [[0.9, 'Pequena'], [1, 'Normal'], [1.15, 'Grande'], [1.3, 'Muito grande']].map((o) => '<option value="' + o[0] + '"' + (Number(settings.fontScale) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>'
+    + '</div></details>' +
+    '<details class="sec" data-sec="voice"' + (secOpen.voice ? ' open' : '') + '><summary>Voz e áudio</summary><div class="secbody">' +
+    ''  +
+    '<label class="lbl">Reconhecimento da sua fala</label><select class="field" id="stt">' +
+    opt('auto', 'Automático (Whisper se tiver chave do Groq, senão Gemini)', settings.stt) + opt('gemini', 'Gemini, entende inglês e português (usa a chave do Gemini)', settings.stt) + opt('whisper', 'Whisper, detecta o idioma (aceita palavras em português)', settings.stt) + opt('whisper-en', 'Whisper, só inglês', settings.stt) + opt('browser', 'Microfone do navegador', settings.stt) + '</select>' +
+    '<p class="muted small">Com o Gemini ou o Whisper, você toca no microfone, fala o quanto quiser (pode pausar para pensar) e toca de novo para transcrever. Os dois entendem inglês e português na mesma frase. O microfone do navegador entende um idioma por vez: use o botão EN/PT ao lado do microfone para trocar.</p>' +
+    fld('sttWords', 'Nomes e palavras que o microfone costuma errar (separe por vírgula)', settings.sttWords, 'Fortaleza, Ceará') +
+    '<label class="lbl">Voz que lê o inglês</label><select class="field" id="voice"><option value="">Automática</option>' + voices.map((v) => '<option value="' + esc(v.voiceURI) + '"' + (settings.voiceURI === v.voiceURI ? ' selected' : '') + '>' + esc(v.name + ' (' + v.lang + ')') + '</option>').join('') + '</select>' +
+    '<label class="lbl">Velocidade: <span id="rateVal">' + Number(settings.rate).toFixed(2) + '</span></label><input type="range" id="rate" min="0.5" max="1.2" step="0.05" value="' + settings.rate + '" style="width:100%">' +
+    '<div class="row" style="margin-top:8px"><button class="btn small" id="voiceTest">Testar voz</button></div>'
+    + '</div></details>' +
+    '<details class="sec" data-sec="ai"' + (secOpen.ai || !!!(settings.keys.gemini || settings.keys.groq || settings.keys.custom) ? ' open' : '') + '><summary>IA e chaves</summary><div class="secbody">' +
+  ''  +
     '<label class="lbl">Provedor principal</label>' +
     '<select class="field" id="provider">' + opt('gemini', 'Google Gemini', p) + opt('groq', 'Groq', p) + opt('custom', 'Outro (avançado)', p) + '</select>' +
     sw('fallback', 'Trocar de provedor sozinho se falhar', 'Se o principal estiver lotado, o app tenta o modelo reserva e os outros provedores que tiverem chave') +
@@ -2369,31 +2399,16 @@ function renderSettings() {
     fld('key_custom', 'Chave da API', settings.keys.custom, '', 'password') +
     fld('model_custom', 'Modelo', settings.models.custom) + '</details>' +
     '<p class="muted small">As chaves ficam só neste aparelho.</p>' +
-    '<div class="row" style="margin-top:6px"><button class="btn" id="testBtn">Testar conexão</button><button class="btn small" id="resetModel">Modelos padrão</button></div>' +
-    '<h2>Aparência</h2>' +
-    '<label class="lbl">Tema</label><select class="field" id="theme">' + opt('auto', 'Automático (segue o celular)', settings.theme) + opt('dark', 'Escuro', settings.theme) + opt('light', 'Claro', settings.theme) + '</select>' +
-    '<label class="lbl">Cartões novos que entram em cada sessão de revisão</label><select class="field" id="newPerSession">' + [[5, '5'], [10, '10'], [15, '15'], [20, '20'], [30, '30'], [0, 'Sem limite']].map((o) => '<option value="' + o[0] + '"' + (Number(settings.newPerSession) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select><p class="muted small" style="margin:4px 0 0">Isso não limita a criação: a IA continua gerando quantos cartões forem. Só controla quantos cartões que você ainda não estudou aparecem em cada sessão da aba Revisar. Os demais esperam a vez. As revisões dos cartões que você já estudou sempre entram.</p>' +
-    '<label class="lbl">Cartões aposentados voltam para a revisão depois de</label><select class="field" id="retireReturn">' + [[6, '6 meses'], [12, '12 meses'], [24, '24 meses'], [0, 'Nunca']].map((o) => '<option value="' + o[0] + '"' + (Number(settings.retireReturn) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select><p class="muted small" style="margin:4px 0 0">É uma conferência rápida de que você não esqueceu. Cada cartão conta a partir do dia em que foi aposentado.</p>' +
-    '<label class="lbl">Tamanho da letra</label><select class="field" id="fontScale">' + [[0.9, 'Pequena'], [1, 'Normal'], [1.15, 'Grande'], [1.3, 'Muito grande']].map((o) => '<option value="' + o[0] + '"' + (Number(settings.fontScale) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>' +
-    '<h2>Estudo</h2>' +
-    '<label class="lbl">Seu nível de inglês</label><select class="field" id="level">' + ['A2', 'B1', 'B2', 'C1'].map((l) => '<option' + (settings.level === l ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
-    sw('autoSave', 'Salvar cartões automaticamente', 'Correções, palavras novas e vocabulário viram flashcards sozinhos') +
-    sw('autoSpeak', 'Ler a resposta do tutor em voz alta') +
-    sw('autoSend', 'Enviar ao terminar de falar', 'Se estiver desligado, você confere o texto e toca em enviar') +
-    '<h2>Voz</h2>' +
-    '<label class="lbl">Reconhecimento da sua fala</label><select class="field" id="stt">' +
-    opt('auto', 'Automático (Whisper se tiver chave do Groq, senão Gemini)', settings.stt) + opt('gemini', 'Gemini, entende inglês e português (usa a chave do Gemini)', settings.stt) + opt('whisper', 'Whisper, detecta o idioma (aceita palavras em português)', settings.stt) + opt('whisper-en', 'Whisper, só inglês', settings.stt) + opt('browser', 'Microfone do navegador', settings.stt) + '</select>' +
-    '<p class="muted small">Com o Gemini ou o Whisper, você toca no microfone, fala o quanto quiser (pode pausar para pensar) e toca de novo para transcrever. Os dois entendem inglês e português na mesma frase. O microfone do navegador entende um idioma por vez: use o botão EN/PT ao lado do microfone para trocar.</p>' +
-    fld('sttWords', 'Nomes e palavras que o microfone costuma errar (separe por vírgula)', settings.sttWords, 'Fortaleza, Ceará') +
-    '<label class="lbl">Voz que lê o inglês</label><select class="field" id="voice"><option value="">Automática</option>' + voices.map((v) => '<option value="' + esc(v.voiceURI) + '"' + (settings.voiceURI === v.voiceURI ? ' selected' : '') + '>' + esc(v.name + ' (' + v.lang + ')') + '</option>').join('') + '</select>' +
-    '<label class="lbl">Velocidade: <span id="rateVal">' + Number(settings.rate).toFixed(2) + '</span></label><input type="range" id="rate" min="0.5" max="1.2" step="0.05" value="' + settings.rate + '" style="width:100%">' +
-    '<div class="row" style="margin-top:8px"><button class="btn small" id="voiceTest">Testar voz</button></div>' +
-    '<h2>Dados</h2><p class="muted small">Tudo fica no navegador deste celular. Se limpar os dados do Chrome, os cartões somem. Faça backup de vez em quando. ' + (stats.lastBackup ? 'Último backup: ' + new Date(stats.lastBackup).toLocaleDateString('pt-BR') + '.' : 'Você ainda não fez nenhum backup.') + '</p>' +
+    '<div class="row" style="margin-top:6px"><button class="btn" id="testBtn">Testar conexão</button><button class="btn small" id="resetModel">Modelos padrão</button></div>'
+    + '</div></details>' +
+    '<details class="sec" data-sec="data"' + (secOpen.data ? ' open' : '') + '><summary>Dados e backup</summary><div class="secbody">' +
+    '<p class="muted small">Tudo fica no navegador deste celular. Se limpar os dados do Chrome, os cartões somem. Faça backup de vez em quando. ' + (stats.lastBackup ? 'Último backup: ' + new Date(stats.lastBackup).toLocaleDateString('pt-BR') + '.' : 'Você ainda não fez nenhum backup.') + '</p>' +
     '<p class="muted small" style="margin:0 0 8px">' + storageLine() + '</p>' +
     '<div class="row"><button class="btn" id="exportBtn">Exportar backup</button><button class="btn" id="importBtn">Importar backup</button><input type="file" id="importFile" accept="application/json" hidden></div>' +
     '<div class="row" style="margin-top:10px"><button class="btn danger small" id="clearChat">Limpar conversa</button></div>' +
     (installEvt ? '<div class="row" style="margin-top:14px"><button class="btn primary" id="installBtn">Instalar o app na tela inicial</button></div>' : '') +
-    '<p class="muted small" style="margin-top:16px">Dica: o microfone do navegador às vezes corrige sua gramática sozinho e esconde seus erros. O Whisper costuma escrever o que você realmente disse.</p>';
+    '<p class="muted small" style="margin-top:16px">Dica: o microfone do navegador às vezes corrige sua gramática sozinho e esconde seus erros. O Whisper costuma escrever o que você realmente disse.</p>'
+    + '</div></details>';
 }
 
 function onSettingsEvent(e) {
@@ -2496,6 +2511,8 @@ function init() {
   $('#cardsBody').addEventListener('input', (e) => { if (e.target.id === 'cardSearch') { cardFilter = e.target.value; cardLimit = 40; renderCards(); } else if (e.target.id === 'impText') imp.text = e.target.value; });
   $('#cardsBody').addEventListener('toggle', (e) => { if (e.target.id === 'impBox') imp.open = e.target.open; }, true);
   ['click', 'change', 'input'].forEach((ev) => $('#settingsBody').addEventListener(ev, onSettingsEvent));
+  $('#settingsBody').addEventListener('toggle', (e) => { const k = e.target && e.target.dataset && e.target.dataset.sec; if (k) secOpen[k] = e.target.open; }, true);
+  $('#cardsBody').addEventListener('toggle', (e) => { if (e.target.id === 'toolsBox') toolsOpen = e.target.open; }, true);
 
   $('#hfBtn').addEventListener('click', () => setHF(!hf));
   $('#newBtn').addEventListener('click', () => {
