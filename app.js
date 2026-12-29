@@ -135,6 +135,11 @@ const wordKey = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}']+/gu, '');
 
 // Compara palavra por palavra. Devolve o texto de "a" com o que sumiu em vermelho
 // e o texto de "b" com o que entrou em verde. Pontuação e maiúsculas não contam.
+function isAltAnswer(c, t) {
+  const k = dupKey(t || '');
+  if (!k || !c.alts) return false;
+  return String(c.alts).split(/[,;/]/).some((x) => dupKey(x) === k);
+}
 function diffHTML(a, b) {
   const A = String(a || '').split(/\s+/).filter(Boolean);
   const B = String(b || '').split(/\s+/).filter(Boolean);
@@ -1466,7 +1471,7 @@ function renderReview() {
     front = '<div class="tag">Escreva em inglês</div><div class="big">' + esc(c.pt) + '</div>' +
       (rv.revealed ? '' : '<input class="field" id="rvTyped" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Digite aqui e toque em Conferir" style="margin-top:12px">');
     const df = rv.revealed ? diffHTML(rv.typed || '', c.en) : null;
-    back = '<hr>' + (df ? (norm(rv.typed) === norm(c.en) ? '<div class="why" style="color:var(--good)">Certo!</div>' : '<div class="pt"><span class="lab">Você escreveu</span> ' + (rv.typed ? df.a : '(nada)') + '</div>') : '') +
+    back = '<hr>' + (df ? (norm(rv.typed) === norm(c.en) ? '<div class="why" style="color:var(--good)">Certo!</div>' : isAltAnswer(c, rv.typed) ? '<div class="pt"><span class="lab">Você escreveu</span> <span class="dg">' + esc(rv.typed) + '</span></div><div class="why" style="color:var(--good)">Sinônimo aceito! Também serve.</div>' : '<div class="pt"><span class="lab">Você escreveu</span> ' + (rv.typed ? df.a : '(nada)') + '</div>') : '') +
       '<div class="big" style="color:var(--good)">' + esc(c.en) + '</div><div class="row">' + speakBtn + '</div>';
   } else if (ty === 'cloze') {
     front = '<div class="tag">Complete a frase</div><div class="big">' + esc(clozeText(c)) + '</div>' + (c.ex_pt ? '<div class="pt">' + esc(c.ex_pt) + '</div>' : '') + (c.pt ? '<div class="pt"><span class="lab">Dica</span> ' + esc(c.pt) + '</div>' : '') +
